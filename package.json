@@ -21,7 +21,11 @@
     "contracts:test": "forge test",
     "test:rpc": "bun run ./scripts/test-rpc.ts",
     "test:send": "VITE_TOPPAY_CONTRACT_ADDRESS=0x6C24c5cFcB3Dc21509623B321508956300393c04 bun run ./scripts/test-send.ts",
-    "verify:toppay": "VITE_TOPPAY_CONTRACT_ADDRESS=0x6C24c5cFcB3Dc21509623B321508956300393c04 bun run ./scripts/verify-toppay.ts"
+    "verify:toppay": "VITE_TOPPAY_CONTRACT_ADDRESS=0x6C24c5cFcB3Dc21509623B321508956300393c04 bun run ./scripts/verify-toppay.ts",
+    "test:cctp": "bun run ./scripts/test-cctp.ts",
+    "verify:cctp": "bun run ./scripts/verify-cctp.ts",
+    "e2e:cctp-testnet": "bun run ./scripts/e2e-cctp-testnet.ts",
+    "test:rpc-failover": "bun run ./scripts/test-rpc-failover.ts"
   },
   "dependencies": {
     "@circle-fin/developer-controlled-wallets": "^10.8.1",

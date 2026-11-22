@@ -1,4 +1,4 @@
-import { Loader2, ShieldCheck, Zap, ArrowLeftRight } from 'lucide-react'
+import { ShieldCheck, Zap, ArrowLeftRight } from 'lucide-react'
 import { ConnectWallet } from '@/components/ConnectWallet'
 import { Wordmark } from '@/components/Logo'
 import { NetworkPill } from '@/components/shell/NetworkPill'
@@ -49,13 +49,12 @@ export function LandingPage({ connecting }: { connecting: boolean }) {
         </section>
 
         <div>
-          {connecting ? (
-            <div className="flex justify-center py-24">
-              <Loader2 className="size-6 animate-spin" style={{ color: 'var(--subtle)' }} />
-            </div>
-          ) : (
-            <ConnectWallet />
+          {connecting && (
+            <p className="mb-3 text-center text-sm" style={{ color: 'var(--muted)' }} role="status">
+              Reconnecting your wallet…
+            </p>
           )}
+          <ConnectWallet />
         </div>
       </div>
     </div>

@@ -80,7 +80,25 @@ const isDeterministicError = (error: unknown): boolean => {
  * answered `eth_chainId` = 5042, and smooths bursts before they reach the node.
  */
 export function createArcTransport(): Transport {
-  const urls = [...ARC_RPC_URLS]
+  return createFailoverTransport([...ARC_RPC_URLS], ARC_MAINNET_CHAIN_ID)
+}
+
+/**
+ * Methods whose `null` answer means "I have no such transaction or block". A fallback node can be behind or pruned and
+ * answer null for something the primary has, so a fallback's null is never believed on its own: the primary (the first
+ * endpoint) must say it too, or every endpoint must. The primary's own null is accepted at once.
+ */
+const NULL_MEANS_ABSENT = new Set([
+  'eth_getTransactionReceipt',
+  'eth_getTransactionByHash',
+  'eth_getBlockByHash',
+  'eth_getBlockByNumber',
+  'eth_getTransactionByBlockHashAndIndex',
+  'eth_getTransactionByBlockNumberAndIndex',
+])
+
+/** The failover transport behind createArcTransport, exported so it can be tested against local servers. */
+export function createFailoverTransport(urls: readonly string[], chainId: number): Transport {
   return ({ chain, timeout }) => {
     const children = new Map(
       urls.map((url) => [url, http(url, { timeout: timeout ?? RPC_SETTINGS.timeoutMs, retryCount: 0 })({ chain, retryCount: 0, timeout })] as const),
@@ -91,7 +109,7 @@ export function createArcTransport(): Transport {
       if (state.chainOk !== undefined) return state.chainOk
       try {
         const result = (await children.get(url)?.request({ method: 'eth_chainId' })) as string
-        state.chainOk = Number(BigInt(result)) === ARC_MAINNET_CHAIN_ID
+        state.chainOk = Number(BigInt(result)) === chainId
       } catch {
         return false // could not check right now; try again next time, do not trust it yet
       }
@@ -109,12 +127,19 @@ export function createArcTransport(): Transport {
         const now = Date.now()
         const order = [...urls].sort((a, b) => Number(stateOf(a).coolUntil > now) - Number(stateOf(b).coolUntil > now))
         let lastError: unknown
+        let sawNull = false
         for (const url of order) {
           if (stateOf(url).chainOk === false) continue
           if (!(await chainVerified(url))) continue
           await acquireSlot()
           try {
-            return await children.get(url)?.request({ method, params } as never)
+            const result = await children.get(url)?.request({ method, params } as never)
+            if (result === null && NULL_MEANS_ABSENT.has(method)) {
+              if (url === urls[0]) return null // the primary's answer is authoritative
+              sawNull = true // a fallback says "not found": ask the others before believing it
+              continue
+            }
+            return result
           } catch (error) {
             lastError = error
             if (isDeterministicError(error)) throw error
@@ -123,6 +148,9 @@ export function createArcTransport(): Transport {
             releaseSlot()
           }
         }
+        // A fallback-only "not found" is only believed when every endpoint answered it. If the primary was unreachable
+        // or rate limited we cannot tell, so the error is reported instead (and retried).
+        if (sawNull && lastError === undefined) return null
         throw lastError instanceof Error ? lastError : new Error('No Arc Mainnet RPC endpoint is available right now.')
       }) as EIP1193RequestFn,
     })

@@ -12,8 +12,6 @@ Built with [Arc Studio](https://studio.arc.io)
 
 - Dark and light themes: switch from the top bar or Settings; the choice is remembered on the device. Every page except the dashboard has a Back button
 - Premium design with a sidebar on desktop and a bottom navigation bar on phones: Dashboard, Send, Receive, Swap, Bridge, Activity and Settings (each page has its own address, for example `#/send`)
-- Bridge screen is a preview only: it is marked Coming soon and never shows quotes or moves funds until a real bridge is connected
-
 - Connect MetaMask or another browser wallet; the app reacts to account and network changes
 - Send USDC with address and amount validation, a fee estimate, a summary step and wallet approval
 - Success is shown only after the transaction is confirmed onchain; a transaction hash and explorer link are shown
@@ -22,6 +20,7 @@ Built with [Arc Studio](https://studio.arc.io)
 - One-tap copy of your wallet address
 - Swap USDC, EURC, cirBTC and WETH directly on Uniswap V3 on Arc Mainnet: live onchain quotes, pool fee tier, price impact, minimum received, exact-amount approvals and a simulation before every swap (no API key; see `docs/UNISWAP.md`)
 - Send routes payments through your TopPay contract when it is configured: your wallet signs one call, the contract forwards 100% to the recipient and logs a receipt, with an optional public memo. Activity shows the real recipient and memo
+- Bridge: native USDC between Arc and 10 other networks with Circle CCTP V2 (approve exactly, burn, Circle attestation, mint), with saved Bridge History (collapsible, with per-transfer details) and Track an Existing Transfer you can resume after a refresh. See `docs/CCTP-BRIDGE.md`
 - Compact Arc Mainnet and RPC status on the dashboard; a Settings sheet holds RPC endpoints and the optional receipt contract status
 
 ## Tech stack
@@ -35,6 +34,7 @@ React, TypeScript, Vite, Tailwind CSS, wagmi and viem, qrcode.react, framer-moti
 - `src/`: app code (`components/`, `pages/`, `hooks/`, `services/`)
 - `contracts/TopPay.sol`: optional receipt helper contract
 - `scripts/test-send.ts` and `scripts/verify-toppay.ts`: offline and live read-only checks for contract-routed payments (`bun run test:send`, `bun run verify:toppay`)
+- `scripts/test-cctp.ts`, `scripts/verify-cctp.ts`, `scripts/e2e-cctp-testnet.ts`: CCTP bridge tests (`bun run test:cctp`, `bun run verify:cctp`, `bun run e2e:cctp-testnet`)
 - `scripts/deploy-toppay.ts`: deploys the contract from your own wallet
 - `scripts/verify-mainnet.ts`: read-only production checks (no funds, no keys)
 - `docs/UNISWAP.md`: swap setup, security model and testing

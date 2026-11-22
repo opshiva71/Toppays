@@ -11,13 +11,13 @@ function friendlyConnectError(error: Error | null): string | null {
   return 'Could not connect to the wallet. Please try again.'
 }
 
-/** Wallet picker. Lists every EIP-6963 browser wallet found, falling back to the generic injected provider. */
 /** EIP-6963 icons come from wallet extensions. Only render data-image or https URLs. */
 function safeIcon(icon: string | undefined): string | undefined {
   if (!icon) return undefined
   return /^data:image\/(png|svg\+xml|webp|jpeg|gif);/i.test(icon) || icon.startsWith('https://') ? icon : undefined
 }
 
+/** Wallet picker. Lists every EIP-6963 browser wallet found, falling back to the generic injected provider. */
 export function ConnectWallet() {
   const { connectors, connect, isPending, error, variables } = useConnect()
 

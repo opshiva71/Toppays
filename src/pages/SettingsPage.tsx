@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useDisconnect } from 'wagmi'
 import { Check, Copy, ExternalLink, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react'
 import { buildAddressExplorerUrl } from '@/onchain-facts'
 import { ARC_EXPLORER_URL, ARC_MAINNET_CHAIN_ID } from '../../config/network'
@@ -13,6 +12,7 @@ import { useTheme } from '@/lib/theme'
 interface SettingsPageProps {
   address: string
   connectorName?: string
+  onDisconnect: () => void
 }
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -24,8 +24,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
   )
 }
 
-export function SettingsPage({ address, connectorName }: SettingsPageProps) {
-  const { disconnect } = useDisconnect()
+export function SettingsPage({ address, connectorName, onDisconnect }: SettingsPageProps) {
   const { theme } = useTheme()
   const { data: health } = useRpcHealth()
   const [copied, setCopied] = useState(false)
@@ -56,7 +55,7 @@ export function SettingsPage({ address, connectorName }: SettingsPageProps) {
           <a className="btn btn-secondary" href={buildAddressExplorerUrl(ARC_MAINNET_CHAIN_ID, address)} target="_blank" rel="noopener noreferrer">
             <ExternalLink className="size-4" /> View on explorer
           </a>
-          <button type="button" className="btn btn-secondary" onClick={() => disconnect()} style={{ color: 'var(--danger)' }}>
+          <button type="button" className="btn btn-secondary" onClick={onDisconnect} style={{ color: 'var(--danger)' }}>
             <LogOut className="size-4" /> Disconnect
           </button>
         </div>

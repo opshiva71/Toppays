@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { useDisconnect } from 'wagmi'
 import { ArrowLeft, Check, Copy, LogOut } from 'lucide-react'
+import { useDisconnect } from 'wagmi'
 import { copyText, shortAddress } from '@/lib/format'
 import { avatarGradient } from '@/lib/avatar'
 import type { Route } from '@/hooks/useRoute'

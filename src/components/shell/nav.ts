@@ -16,7 +16,7 @@ export const NAV: readonly NavItem[] = [
   { route: 'send', label: 'Send', short: 'Send', title: 'Send USDC', subtitle: 'Pay any wallet on Arc Mainnet', Icon: ArrowUpRight },
   { route: 'receive', label: 'Receive', short: 'Receive', title: 'Receive USDC', subtitle: 'Share your address or QR code', Icon: ArrowDownLeft },
   { route: 'swap', label: 'Swap', short: 'Swap', title: 'Swap', subtitle: 'Trade tokens through Uniswap', Icon: ArrowLeftRight },
-  { route: 'bridge', label: 'Bridge', short: 'Bridge', title: 'Bridge', subtitle: 'Move USDC across networks', Icon: Waypoints },
+  { route: 'bridge', label: 'Bridge', short: 'Bridge', title: 'Bridge', subtitle: 'Native USDC across networks with Circle CCTP', Icon: Waypoints },
   { route: 'activity', label: 'Activity', short: 'Activity', title: 'Activity', subtitle: 'Every payment, read from the chain', Icon: Activity },
   { route: 'settings', label: 'Settings', short: 'Settings', title: 'Settings', subtitle: 'Wallet, network and security', Icon: Settings },
 ]

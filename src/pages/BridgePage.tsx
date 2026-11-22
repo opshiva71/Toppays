@@ -1,210 +1,276 @@
-import { useState } from 'react'
-import { ArrowDownUp, ChevronDown, Clock, Coins, Construction, Check, Circle } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { AlertTriangle, ArrowDownUp, CheckCircle2, ChevronDown, Clock, Fuel, History, Loader2, Search, ShieldCheck, Zap } from 'lucide-react'
 import { TokenUSDC } from '@web3icons/react'
-import { Sheet } from '@/components/Sheet'
-import { sanitizeAmountInput } from '@/services/send'
+import { NetworkMark, NetworkPicker } from '@/components/bridge/NetworkPicker'
+import { CollapsibleSection } from '@/components/bridge/Collapsible'
+import { TrackTransferPanel } from '@/components/bridge/TrackTransfer'
+import { TransferCard, TransferSteps } from '@/components/bridge/TransferCard'
+import { TransferDetails } from '@/components/bridge/TransferDetails'
+import { shortAddress } from '@/lib/format'
+import type { CctpBridge } from '@/hooks/useCctpBridge'
+import { formatUsdc } from '@/services/cctp/cctpBridgeService'
+import { STATUS_LABEL, statusOf } from '@/services/cctp/cctpTransactionTracker'
 
-interface BridgeNetwork {
-  id: string
-  name: string
-  chainId: number
-  /** Brand-neutral gradient for the monogram. These are labels, not logos. */
-  hue: [number, number]
-}
-
-/** Public chain IDs of the networks a USDC bridge will connect to Arc. Listing them is not a claim that a route exists yet. */
-const NETWORKS: readonly BridgeNetwork[] = [
-  { id: 'arc', name: 'Arc Mainnet', chainId: 5042, hue: [217, 262] },
-  { id: 'ethereum', name: 'Ethereum', chainId: 1, hue: [230, 250] },
-  { id: 'base', name: 'Base', chainId: 8453, hue: [221, 200] },
-  { id: 'arbitrum', name: 'Arbitrum One', chainId: 42161, hue: [205, 225] },
-  { id: 'optimism', name: 'OP Mainnet', chainId: 10, hue: [350, 330] },
-  { id: 'polygon', name: 'Polygon', chainId: 137, hue: [270, 290] },
-  { id: 'avalanche', name: 'Avalanche', chainId: 43114, hue: [355, 15] },
-]
-
-const STEPS = ['Choose route', 'Approve USDC', 'Send from source', 'Network confirmation', 'Receive on destination'] as const
-
-function Monogram({ network, size = 40 }: { network: BridgeNetwork; size?: number }) {
-  return (
-    <span
-      className="flex shrink-0 items-center justify-center rounded-2xl font-bold text-white"
-      style={{ width: size, height: size, fontSize: size * 0.4, background: `linear-gradient(135deg, hsl(${network.hue[0]} 80% 58%), hsl(${network.hue[1]} 78% 46%))` }}
-      aria-hidden="true"
-    >
-      {network.name.slice(0, 1)}
-    </span>
-  )
-}
-
-/**
- * Bridge screen, ready for a real integration. Nothing here is simulated: there are no quotes, fees,
- * arrival times or transactions until a real bridge is connected, so those fields say so.
- */
-export function BridgePage() {
-  const [from, setFrom] = useState<BridgeNetwork>(NETWORKS[2])
-  const [to, setTo] = useState<BridgeNetwork>(NETWORKS[0])
-  const [amount, setAmount] = useState('')
+/** Native USDC bridge on Circle CCTP V2. Every number comes from the chain or Circle's API; estimates are labeled. */
+export function BridgePage({ bridge }: { bridge: CctpBridge }) {
   const [picker, setPicker] = useState<'from' | 'to' | null>(null)
+  const {
+    source, destination, amountText, amount, speed, quote, balance, sourceGas, destinationGas, sourceFee, transfers, activeId, busy, error,
+  } = bridge
 
-  const choose = (network: BridgeNetwork) => {
-    if (picker === 'from') {
-      setFrom(network)
-      if (network.id === to.id) setTo(from)
-    } else if (picker === 'to') {
-      setTo(network)
-      if (network.id === from.id) setFrom(to)
-    }
-    setPicker(null)
-  }
+  const reserve = useMemo(() => {
+    if (!source.gasIsUsdc) return 0n
+    const fee = sourceFee ? (sourceFee.nativeWei + 10n ** 12n - 1n) / 10n ** 12n : 0n
+    return fee + 20_000n // plus 0.02 USDC of headroom for Arc's USDC-denominated gas
+  }, [source, sourceFee])
+  const maxAmount = balance !== undefined ? (balance > reserve ? balance - reserve : 0n) : undefined
 
-  const flip = () => {
-    setFrom(to)
-    setTo(from)
-  }
+  const overBalance = amount !== null && balance !== undefined && amount > balance
+  const leavesNoGas = amount !== null && balance !== undefined && source.gasIsUsdc === true && amount <= balance && amount + reserve > balance
+  const noSourceGas = sourceGas !== undefined && sourceGas === 0n && !source.gasIsUsdc
+  const reasons = [...(quote?.verdict.reasons ?? [])]
+  if (leavesNoGas) reasons.push('Leave a little USDC in your wallet to pay the network fee on Arc.')
+  if (noSourceGas) reasons.push(`You need some ${source.nativeCurrency.symbol} on ${source.name} to pay the network fee.`)
+  if (!bridge.recipientCheck.ok) reasons.push(bridge.recipientCheck.message)
+
+  const active = activeId ? transfers.find((item) => item.id === activeId) : undefined
+  const pending = transfers.filter((item) => statusOf(item) !== 'completed' && statusOf(item) !== 'failed')
+
+  const label = (() => {
+    if (busy) return 'Transfer in progress…'
+    if (bridge.validating) return 'Checking networks…'
+    if (amount === null || amount === 0n) return 'Enter an amount'
+    if (overBalance) return 'Insufficient USDC balance'
+    if (!quote) return bridge.quoting ? 'Getting quote…' : 'Quote unavailable'
+    if (reasons.length > 0) return 'Route unavailable'
+    return quote.approvalNeeded ? 'Approve and bridge' : 'Bridge USDC'
+  })()
+  const canBridge = !busy && Boolean(quote) && quote?.verdict.ok === true && reasons.length === 0 && !bridge.validating
+
+  // The estimate comes only from a verified quote for this exact route and speed: never a guess from the typed amount.
+  const estimatedReceive = quote ? formatUsdc(quote.estimatedReceive) : '…'
 
   return (
-    <div className="mx-auto w-full max-w-xl space-y-4">
-      <section className="card p-5 sm:p-6" aria-labelledby="bridge-title">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="bridge-title" className="display text-xl font-bold tracking-tight">
-              Cross-chain transfer
-            </h2>
-            <p className="mt-1 text-sm" style={{ color: 'var(--muted)' }}>
-              Move USDC between Arc and other networks.
-            </p>
-          </div>
-          <span className="badge badge-warning !px-3 !py-1">
-            <Construction className="size-3.5" /> Coming soon
+    <div className="mx-auto w-full max-w-2xl space-y-4 sm:space-y-5">
+      <section className="card p-4 sm:p-6" aria-label="Bridge USDC">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="display text-xl font-semibold">Native USDC bridge</h2>
+          <span className="chip px-2.5 py-1 text-[11px] font-semibold" style={{ color: 'var(--accent-hover)' }}>
+            <ShieldCheck className="size-3.5" aria-hidden="true" /> Circle CCTP V2
           </span>
         </div>
-
-        <p className="mt-4 rounded-xl p-3 text-xs leading-relaxed" role="note" style={{ background: 'rgba(251,191,36,0.1)', color: 'var(--warning)' }}>
-          The bridge is not connected yet. TopPay will not show quotes or move funds until a real bridge integration is live. You can preview the screen below.
+        <p className="mt-1 text-sm" style={{ color: 'var(--muted)' }}>
+          Burns USDC on one network and mints native USDC on another. No wrapped tokens, no liquidity pool.
         </p>
 
-        <div className="mt-5 space-y-2">
-          <NetworkCard label="From" network={from} onClick={() => setPicker('from')} />
-          <div className="flex justify-center">
-            <button type="button" onClick={flip} aria-label="Swap source and destination networks" className="btn btn-secondary !min-h-11 !w-11 !rounded-full !px-0">
-              <ArrowDownUp className="size-4" />
-            </button>
-          </div>
-          <NetworkCard label="To" network={to} onClick={() => setPicker('to')} />
-        </div>
-
+        {/* From */}
         <div className="inner mt-4 p-4">
-          <div className="flex items-center justify-between">
-            <label htmlFor="bridge-amount" className="label">
-              Amount
-            </label>
-            <span className="chip px-3 py-1.5 text-sm font-semibold" aria-label="Token: USDC">
-              <TokenUSDC variant="branded" size={18} /> USDC
+          <div className="flex items-center justify-between gap-3">
+            <span className="label">From</span>
+            <span className="text-xs" style={{ color: 'var(--muted)' }}>
+              {balance !== undefined ? `Balance ${formatUsdc(balance)} USDC` : bridge.balanceError ? 'Balance unavailable' : 'Reading balance…'}
             </span>
           </div>
-          <input
-            id="bridge-amount"
-            inputMode="decimal"
-            className="display mt-2 w-full bg-transparent text-3xl font-bold tabular-nums outline-none placeholder:text-slate-600 focus-visible:!outline-none"
-            placeholder="0.00"
-            value={amount}
-            onChange={(event) => setAmount(sanitizeAmountInput(event.target.value))}
-            autoComplete="off"
-          />
-          <p className="mt-2 text-xs" style={{ color: 'var(--subtle)' }}>
-            USDC is the first supported token. More tokens will appear here when routes exist.
-          </p>
+          <div className="mt-2 flex items-center gap-3">
+            <button type="button" onClick={() => setPicker('from')} className="chip flex min-h-11 shrink-0 items-center gap-2 py-1 pl-1.5 pr-3 text-sm font-semibold" aria-label={`From network: ${source.name}. Change`}>
+              <NetworkMark network={source} size={30} /> {source.name} <ChevronDown className="size-4" aria-hidden="true" />
+            </button>
+            <input
+              inputMode="decimal"
+              aria-label="USDC amount to bridge"
+              className="display min-w-0 flex-1 bg-transparent text-right text-3xl font-bold tabular-nums outline-none placeholder:text-slate-600"
+              placeholder="0.00"
+              value={amountText}
+              onChange={(event) => bridge.setAmountText(event.target.value)}
+              autoComplete="off"
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5" style={{ color: 'var(--subtle)' }}>
+              <TokenUSDC variant="branded" size={16} /> USDC
+            </span>
+            <button type="button" className="font-semibold disabled:opacity-40" style={{ color: 'var(--accent-hover)' }} disabled={!maxAmount || maxAmount === 0n} onClick={() => maxAmount && bridge.setAmountText(formatUsdc(maxAmount))}>
+              MAX
+            </button>
+          </div>
         </div>
 
-        <dl className="mt-4 space-y-2.5 text-sm">
-          <div className="flex items-center justify-between gap-3">
-            <dt className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
-              <Coins className="size-4" /> Estimated bridge fee
-            </dt>
-            <dd style={{ color: 'var(--subtle)' }}>Shown when bridging launches</dd>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <dt className="flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
-              <Clock className="size-4" /> Estimated arrival
-            </dt>
-            <dd style={{ color: 'var(--subtle)' }}>Shown when bridging launches</dd>
-          </div>
-        </dl>
-
-        <button type="button" className="btn btn-primary mt-5 w-full" disabled>
-          Bridge coming soon
-        </button>
-      </section>
-
-      <section className="card p-5" aria-label="Bridge transaction status">
-        <div className="flex items-center justify-between">
-          <h2 className="display text-lg font-semibold">Transaction status</h2>
-          <span className="badge badge-neutral">No transfer</span>
+        <div className="relative z-10 -my-3 flex justify-center">
+          <button type="button" onClick={bridge.swapNetworks} disabled={busy} aria-label="Swap source and destination networks" className="btn btn-secondary !size-11 !min-h-11 !rounded-full !px-0 disabled:opacity-50" style={{ background: 'var(--card)' }}>
+            <ArrowDownUp className="size-[18px]" />
+          </button>
         </div>
-        <ol className="mt-4 space-y-3">
-          {STEPS.map((step, index) => (
-            <li key={step} className="flex items-center gap-3 text-sm" style={{ color: 'var(--subtle)' }}>
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full border" style={{ borderColor: 'var(--border)' }}>
-                {index === 0 ? <Circle className="size-2.5" /> : <span className="text-[11px] font-semibold">{index + 1}</span>}
+
+        {/* To */}
+        <div className="inner p-4">
+          <div className="flex items-center justify-between gap-3">
+            <span className="label">To</span>
+            <span className="text-xs" style={{ color: 'var(--muted)' }}>
+              Estimate
+            </span>
+          </div>
+          <div className="mt-2 flex items-center gap-3">
+            <button type="button" onClick={() => setPicker('to')} className="chip flex min-h-11 shrink-0 items-center gap-2 py-1 pl-1.5 pr-3 text-sm font-semibold" aria-label={`To network: ${destination.name}. Change`}>
+              <NetworkMark network={destination} size={30} /> {destination.name} <ChevronDown className="size-4" aria-hidden="true" />
+            </button>
+            <p className="display min-w-0 flex-1 truncate text-right text-3xl font-bold tabular-nums" style={{ color: amount ? undefined : 'var(--subtle)' }} aria-label="Estimated USDC received">
+              {amount ? estimatedReceive : '0.00'}
+            </p>
+          </div>
+          <div className="mt-3 text-xs" style={{ color: 'var(--muted)' }}>
+            {bridge.customRecipient === null ? (
+              <span>
+                Arrives in your wallet <span className="mono">{bridge.account ? shortAddress(bridge.account) : ''}</span>.{' '}
+                <button type="button" className="font-semibold" style={{ color: 'var(--accent-hover)' }} onClick={() => bridge.setCustomRecipient('')}>
+                  Send to another address
+                </button>
               </span>
-              {step}
-            </li>
-          ))}
-        </ol>
-        <p className="mt-4 flex items-start gap-2 text-xs" style={{ color: 'var(--subtle)' }}>
-          <Check className="mt-0.5 size-3.5 shrink-0" /> Live status will appear here from the real bridge once it is connected. Nothing on this page is a real transfer.
+            ) : (
+              <div className="space-y-1.5">
+                <label htmlFor="bridge-recipient" className="label block">
+                  Recipient on {destination.name}
+                </label>
+                <input id="bridge-recipient" className="field mono text-base sm:text-sm" placeholder="0x…" value={bridge.customRecipient} onChange={(event) => bridge.setCustomRecipient(event.target.value.trim())} autoComplete="off" spellCheck={false} />
+                <button type="button" className="font-semibold" style={{ color: 'var(--accent-hover)' }} onClick={() => bridge.setCustomRecipient(null)}>
+                  Use my wallet instead
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Speed */}
+        <div className="mt-4" role="radiogroup" aria-label="Transfer speed">
+          <span className="label">Speed</span>
+          <div className="mt-1.5 grid grid-cols-2 gap-2">
+            {(['standard', 'fast'] as const).map((option) => {
+              const disabled = option === 'fast' && !source.fastTransferSource
+              const selected = speed === option
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={disabled || busy}
+                  onClick={() => bridge.setSpeed(option)}
+                  className="inner min-h-[64px] p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                  style={selected ? { outline: '2px solid var(--accent)' } : undefined}
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-semibold">
+                    {option === 'fast' ? <Zap className="size-4" style={{ color: 'var(--warning)' }} aria-hidden="true" /> : <Clock className="size-4" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" />}
+                    {option === 'fast' ? 'Fast' : 'Standard'}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: 'var(--muted)' }}>
+                    {option === 'fast' ? (disabled ? `Not offered from ${source.name}` : `${source.fastTime ?? 'seconds'} · small fee`) : `${source.standardTime} · no fee`}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <TransferDetails bridge={bridge} />
+
+        {destinationGas !== undefined && destinationGas === 0n && (
+          <p className="mt-3 flex items-start gap-2 rounded-xl p-3 text-xs" style={{ background: 'color-mix(in srgb, var(--warning) 12%, transparent)', color: 'var(--warning)' }}>
+            <Fuel className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            You have no {destination.nativeCurrency.symbol} on {destination.name} to pay for the final mint
+            {destination.gasIsUsdc ? ' (Arc pays gas in USDC)' : ''}. Your USDC stays safe if you wait, and you can add some and complete the transfer from Bridge history.
+          </p>
+        )}
+
+        {reasons.length > 0 && amount !== null && amount > 0n && (
+          <ul role="alert" className="mt-3 space-y-1.5 rounded-xl p-3 text-xs" style={{ background: 'color-mix(in srgb, var(--danger) 10%, transparent)', color: 'var(--danger)' }}>
+            {reasons.map((reason) => (
+              <li key={reason} className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /> {reason}
+              </li>
+            ))}
+          </ul>
+        )}
+        {bridge.quoteError && (
+          <p role="alert" className="mt-3 text-xs" style={{ color: 'var(--danger)' }}>
+            Could not read the transfer details: {bridge.quoteError}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="mt-3 flex items-start justify-between gap-3 rounded-xl p-3 text-sm" style={{ background: 'color-mix(in srgb, var(--danger) 10%, transparent)', color: 'var(--danger)' }}>
+            <span>{error}</span>
+            <button type="button" className="shrink-0 text-xs font-semibold underline" onClick={() => bridge.setError(null)}>
+              Dismiss
+            </button>
+          </p>
+        )}
+
+        <button type="button" className="btn btn-primary mt-4 w-full" disabled={!canBridge} onClick={() => void bridge.start()}>
+          {busy || bridge.quoting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null} {label}
+        </button>
+        <p className="mt-2 text-center text-[11px]" style={{ color: 'var(--subtle)' }}>
+          Real USDC on real networks. Transfers cannot be reversed. Start with a small amount.
         </p>
       </section>
 
-      <Sheet open={picker !== null} title={picker === 'from' ? 'From network' : 'To network'} onClose={() => setPicker(null)}>
-        <ul className="grid gap-2 pb-5">
-          {NETWORKS.map((network) => {
-            const selected = (picker === 'from' ? from : to).id === network.id
-            return (
-              <li key={network.id}>
-                <button
-                  type="button"
-                  onClick={() => choose(network)}
-                  aria-pressed={selected}
-                  className="inner flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-[var(--fill-hover)]"
-                  style={selected ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1px var(--accent)' } : undefined}
-                >
-                  <Monogram network={network} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold">{network.name}</span>
-                    <span className="block text-xs tabular-nums" style={{ color: 'var(--subtle)' }}>
-                      Chain ID {network.chainId}
-                    </span>
-                  </span>
-                  {selected && <Check className="size-4" style={{ color: 'var(--accent-hover)' }} />}
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-      </Sheet>
-    </div>
-  )
-}
+      {active && (
+        <section className="card p-4 sm:p-6" aria-label="Transfer in progress" aria-live="polite">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="display text-lg font-semibold">Transfer in progress</h2>
+            <span className="badge" style={{ color: 'var(--accent-hover)', background: 'color-mix(in srgb, var(--accent) 14%, transparent)' }}>
+              {STATUS_LABEL[statusOf(active, undefined)]}
+            </span>
+          </div>
+          <p className="mt-1 text-sm" style={{ color: 'var(--muted)' }}>
+            {bridge.note || 'Working…'}
+          </p>
+          <div className="mt-4">
+            <TransferSteps transfer={active} active />
+          </div>
+          <p className="mt-4 flex items-start gap-2 text-xs" style={{ color: 'var(--muted)' }}>
+            <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" style={{ color: 'var(--success)' }} aria-hidden="true" />
+            You can leave this page. Once the burn is confirmed your USDC is safe, and Bridge history lets you finish the transfer at any time.
+          </p>
+        </section>
+      )}
 
-function NetworkCard({ label, network, onClick }: { label: string; network: BridgeNetwork; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`${label} network: ${network.name}. Change`}
-      className="inner flex min-h-[72px] w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--fill-hover)]"
-    >
-      <Monogram network={network} size={44} />
-      <span className="min-w-0 flex-1">
-        <span className="label">{label}</span>
-        <span className="mt-0.5 block text-base font-semibold">{network.name}</span>
-        <span className="block text-xs tabular-nums" style={{ color: 'var(--subtle)' }}>
-          Chain ID {network.chainId}
-        </span>
-      </span>
-      <ChevronDown className="size-5 shrink-0" style={{ color: 'var(--subtle)' }} />
-    </button>
+      <section className="card p-4 sm:p-6" aria-label="Bridge history and tracking">
+        <CollapsibleSection
+          className="mt-0"
+          title="Bridge History"
+          icon={<History className="size-4" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" />}
+          summary={transfers.length === 0 ? 'No transfers' : `${transfers.length} transfer${transfers.length === 1 ? '' : 's'}${pending.length > 0 ? ` · ${pending.length} unfinished` : ''}`}
+          storageKey="toppay.bridge.history.open"
+        >
+          {transfers.length === 0 ? (
+            <p className="px-1 pt-3 text-sm" style={{ color: 'var(--muted)' }}>
+              Your bridge transfers will appear here, saved on this device so you can refresh or come back and finish them. Nothing is shown unless you made a real transfer.
+            </p>
+          ) : (
+            <ul className="space-y-3 pt-3" aria-label="Your bridge transfers">
+              {transfers.map((item) => (
+                <TransferCard key={item.id} transfer={item} active={item.id === activeId} disabled={busy} onResume={(id) => void bridge.resume(id)} />
+              ))}
+            </ul>
+          )}
+        </CollapsibleSection>
+
+        <CollapsibleSection
+          className="mt-3"
+          title="Track an Existing Transfer"
+          icon={<Search className="size-4" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" />}
+          storageKey="toppay.bridge.track.open"
+        >
+          <TrackTransferPanel bridge={bridge} />
+        </CollapsibleSection>
+      </section>
+
+      <NetworkPicker
+        open={picker !== null}
+        title={picker === 'from' ? 'Bridge from' : 'Bridge to'}
+        networks={bridge.networks}
+        selectedId={picker === 'from' ? bridge.sourceId : bridge.destinationId}
+        onSelect={(id) => (picker === 'from' ? bridge.selectSource(id) : bridge.selectDestination(id))}
+        onClose={() => setPicker(null)}
+      />
+    </div>
   )
 }
