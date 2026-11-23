@@ -25,7 +25,10 @@
     "test:cctp": "bun run ./scripts/test-cctp.ts",
     "verify:cctp": "bun run ./scripts/verify-cctp.ts",
     "e2e:cctp-testnet": "bun run ./scripts/e2e-cctp-testnet.ts",
-    "test:rpc-failover": "bun run ./scripts/test-rpc-failover.ts"
+    "test:rpc-failover": "bun run ./scripts/test-rpc-failover.ts",
+    "e2e:gateway-testnet": "bun run ./scripts/e2e-gateway-testnet.ts",
+    "test:gateway": "bun run ./scripts/test-gateway.ts",
+    "verify:gateway": "bun run ./scripts/verify-gateway.ts"
   },
   "dependencies": {
     "@circle-fin/developer-controlled-wallets": "^10.8.1",

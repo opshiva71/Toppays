@@ -21,11 +21,13 @@ interface NetworkPickerProps {
   title: string
   networks: readonly CctpNetwork[]
   selectedId: string
+  /** Second line for each network. Defaults to the CCTP details used by the bridge. */
+  describe?: (network: CctpNetwork) => string
   onSelect: (id: string) => void
   onClose: () => void
 }
 
-export function NetworkPicker({ open, title, networks, selectedId, onSelect, onClose }: NetworkPickerProps) {
+export function NetworkPicker({ open, title, networks, selectedId, describe, onSelect, onClose }: NetworkPickerProps) {
   return (
     <Sheet open={open} onClose={onClose} title={title}>
       <ul className="space-y-2" role="listbox" aria-label={title}>
@@ -48,7 +50,7 @@ export function NetworkPicker({ open, title, networks, selectedId, onSelect, onC
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold">{network.name}</span>
                   <span className="mt-0.5 block text-xs" style={{ color: 'var(--muted)' }}>
-                    {`Chain ${network.chainId} · CCTP domain ${network.domain}${network.fastTransferSource ? ' · Fast Transfer' : ''}`}
+                    {describe ? describe(network) : `Chain ${network.chainId} · CCTP domain ${network.domain}${network.fastTransferSource ? ' · Fast Transfer' : ''}`}
                   </span>
                 </span>
                 {selected && <Check className="size-4 shrink-0" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" />}
@@ -58,7 +60,7 @@ export function NetworkPicker({ open, title, networks, selectedId, onSelect, onC
         })}
       </ul>
       <p className="mt-4 text-xs" style={{ color: 'var(--subtle)' }}>
-        Only networks that Circle lists for CCTP V2 and that pass TopPay&apos;s onchain checks are offered.
+        Only networks that Circle lists and that pass TopPay&apos;s onchain checks are offered.
       </p>
     </Sheet>
   )

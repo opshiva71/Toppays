@@ -1,4 +1,4 @@
-import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, LayoutDashboard, Settings, Waypoints, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Landmark, LayoutDashboard, Settings, Waypoints, type LucideIcon } from 'lucide-react'
 import type { Route } from '@/hooks/useRoute'
 
 export interface NavItem {
@@ -17,6 +17,7 @@ export const NAV: readonly NavItem[] = [
   { route: 'receive', label: 'Receive', short: 'Receive', title: 'Receive USDC', subtitle: 'Share your address or QR code', Icon: ArrowDownLeft },
   { route: 'swap', label: 'Swap', short: 'Swap', title: 'Swap', subtitle: 'Trade tokens through Uniswap', Icon: ArrowLeftRight },
   { route: 'bridge', label: 'Bridge', short: 'Bridge', title: 'Bridge', subtitle: 'Native USDC across networks with Circle CCTP', Icon: Waypoints },
+  { route: 'gateway', label: 'Gateway', short: 'Gateway', title: 'Gateway', subtitle: 'One unified USDC balance with Circle Gateway', Icon: Landmark },
   { route: 'activity', label: 'Activity', short: 'Activity', title: 'Activity', subtitle: 'Every payment, read from the chain', Icon: Activity },
   { route: 'settings', label: 'Settings', short: 'Settings', title: 'Settings', subtitle: 'Wallet, network and security', Icon: Settings },
 ]

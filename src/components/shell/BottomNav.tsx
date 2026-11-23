@@ -1,7 +1,7 @@
 import type { Route } from '@/hooks/useRoute'
 import { NAV } from './nav'
 
-/** Mobile bottom navigation: all seven destinations, thumb-sized, clear of the Android and iPhone system bars. */
+/** Mobile bottom navigation: all eight destinations, thumb-sized, clear of the Android and iPhone system bars. */
 export function BottomNav({ route }: { route: Route }) {
   return (
     <nav

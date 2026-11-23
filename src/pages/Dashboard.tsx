@@ -8,6 +8,7 @@ import { useRoute } from '@/hooks/useRoute'
 import { useSendUsdc } from '@/hooks/useSendUsdc'
 import { useUniswapSwap } from '@/hooks/useUniswapSwap'
 import { useCctpBridge } from '@/hooks/useCctpBridge'
+import { useGateway } from '@/hooks/useGateway'
 import { useTransactionHistory } from '@/hooks/useTransactionHistory'
 import { formatNativeAsUsdc, formatUsdcRaw, shortAddress } from '@/lib/format'
 import type { HistoryEntry } from '@/services/history'
@@ -16,6 +17,7 @@ import { AppShell } from '@/components/shell/AppShell'
 import { navFor } from '@/components/shell/nav'
 import { ActivityPage } from './ActivityPage'
 import { BridgePage } from './BridgePage'
+import { GatewayPage } from './GatewayPage'
 import { DashboardPage } from './DashboardPage'
 import { LandingPage } from './LandingPage'
 import { ReceivePage } from './ReceivePage'
@@ -60,6 +62,7 @@ export function Dashboard() {
   const send = useSendUsdc({ onConfirmed: refreshBalances })
   const swap = useUniswapSwap({ onSettled: refreshBalances })
   const bridge = useCctpBridge()
+  const gateway = useGateway({ active: route === 'gateway' })
   const { dismiss: dismissSwap } = swap
   const sendPhase = send.state.phase
   const { reset: resetSend, busy: sendBusy } = send
@@ -117,8 +120,8 @@ export function Dashboard() {
     return <LandingPage connecting={wallet.isConnecting} />
   }
 
-  // While a bridge transfer runs it moves the wallet between networks on purpose, so the switch-back banner waits.
-  const banners = wallet.isWrongNetwork && !bridge.busy ? (
+  // While a bridge transfer or a Gateway deposit/mint runs it moves the wallet between networks on purpose, so the switch-back banner waits.
+  const banners = wallet.isWrongNetwork && !bridge.busy && !gateway.busy ? (
     <div role="alert" className="card mb-4 flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between" style={{ borderColor: 'var(--danger)' }}>
       <p className="flex items-start gap-2 text-sm">
         <AlertTriangle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--danger)' }} />
@@ -163,6 +166,7 @@ export function Dashboard() {
       {route === 'receive' && <ReceivePage address={address} balance={balance.data} incoming={received} />}
       {route === 'swap' && <SwapPage swap={swap} />}
       {route === 'bridge' && <BridgePage bridge={bridge} />}
+      {route === 'gateway' && <GatewayPage gateway={gateway} />}
       {route === 'activity' && <ActivityPage history={history} localSend={localSend} />}
       {route === 'settings' && (
         <SettingsPage address={address} connectorName={wallet.connectorName} onDisconnect={() => disconnect()} />
