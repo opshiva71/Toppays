@@ -12,6 +12,7 @@ const BENEFITS: { Icon: LucideIcon; title: string; body: string }[] = [
 
 export function Why() {
   return (
+    <div style={{ background: 'var(--bg-2)' }}>
     <Section id="why">
       <Reveal>
         <SectionHeading label="Why TopPay" title={<>Built for people who want <span className="text-grad">control and clarity</span></>} />
@@ -34,5 +35,6 @@ export function Why() {
         ))}
       </ul>
     </Section>
+    </div>
   )
 }

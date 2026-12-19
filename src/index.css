@@ -633,18 +633,6 @@ html {
   mask-image: radial-gradient(ellipse at 50% 25%, #000 15%, transparent 70%);
   opacity: 0.55;
 }
-@keyframes float-y {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-9px);
-  }
-}
-.float-slow {
-  animation: float-y 7s ease-in-out infinite;
-}
 .faq-panel {
   display: grid;
   grid-template-rows: 0fr;
@@ -662,9 +650,6 @@ html {
     opacity: 1;
     transform: none;
     transition: none;
-  }
-  .float-slow {
-    animation: none;
   }
   .lift:hover {
     transform: none;

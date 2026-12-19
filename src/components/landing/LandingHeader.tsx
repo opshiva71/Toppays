@@ -26,9 +26,11 @@ export function LandingHeader({ onConnect }: { onConnect: () => void }) {
           ))}
         </nav>
         <span className="flex items-center gap-2">
-          <ThemeToggle />
-          <button type="button" onClick={onConnect} className="btn btn-primary !min-h-11 !px-4 text-sm sm:!px-5">
-            <Wallet className="size-4" aria-hidden="true" /> Connect Wallet
+          <span className="hidden min-[360px]:inline-flex">
+            <ThemeToggle />
+          </span>
+          <button type="button" onClick={onConnect} className="btn btn-primary !min-h-11 whitespace-nowrap !px-3.5 text-sm sm:!px-5">
+            <Wallet className="hidden size-4 min-[400px]:block" aria-hidden="true" /> Connect Wallet
           </button>
         </span>
       </div>

@@ -12,7 +12,7 @@ const CASES: { Icon: LucideIcon; title: string; body: string }[] = [
 
 export function UseCases() {
   return (
-    <div style={{ background: 'var(--bg-2)' }}>
+    <div>
       <Section id="use-cases">
         <Reveal>
           <SectionHeading label="Use cases" title="One way to pay, many ways to use it" body="From a quick transfer to everyday business payments, TopPay keeps the steps simple and the details visible." />

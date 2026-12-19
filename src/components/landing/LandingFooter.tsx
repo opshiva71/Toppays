@@ -5,8 +5,8 @@ import { SectionLink } from './shared'
 const EXPLORER = 'https://explorer.arc.io'
 const ARC_DOCS = 'https://docs.arc.io'
 
-/** Only links that go somewhere real: sections of this page, the connect flow, and Arc's own sites. */
-export function LandingFooter({ onConnect }: { onConnect: () => void }) {
+/** Only links that go somewhere real: sections of this page and Arc's own sites. The page has one Connect Wallet button, in the top bar. */
+export function LandingFooter() {
   const linkClass = 'inline-flex min-h-10 items-center text-sm transition-colors hover:text-[var(--ink)]'
   return (
     <footer className="border-t" style={{ borderColor: 'var(--border)', background: 'var(--bg-2)' }}>
@@ -30,12 +30,9 @@ export function LandingFooter({ onConnect }: { onConnect: () => void }) {
             </li>
             <li><SectionLink id="features" className={linkClass}>Features</SectionLink></li>
             <li><SectionLink id="how-it-works" className={linkClass}>How It Works</SectionLink></li>
-            <li>
-              <button type="button" className={linkClass} onClick={onConnect}>
-                Dashboard
-              </button>
-            </li>
+            <li><SectionLink id="use-cases" className={linkClass}>Use Cases</SectionLink></li>
             <li><SectionLink id="ecosystem" className={linkClass}>Supported Networks</SectionLink></li>
+            <li><SectionLink id="faq" className={linkClass}>FAQ</SectionLink></li>
           </ul>
         </nav>
         <nav aria-label="Resources">
