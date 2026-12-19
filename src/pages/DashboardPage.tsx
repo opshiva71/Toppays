@@ -7,7 +7,6 @@ import { QuickActions } from '@/components/QuickActions'
 import type { HistoryState } from '@/hooks/useTransactionHistory'
 
 interface DashboardPageProps {
-  address: string
   balance: bigint | undefined
   balanceLoading: boolean
   balanceFailed: boolean
@@ -16,13 +15,13 @@ interface DashboardPageProps {
   localSend: LocalSend | null
 }
 
-export function DashboardPage({ address, balance, balanceLoading, balanceFailed, onRetryBalance, history, localSend }: DashboardPageProps) {
+export function DashboardPage({ balance, balanceLoading, balanceFailed, onRetryBalance, history, localSend }: DashboardPageProps) {
   return (
     <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
       <h1 className="sr-only">Dashboard</h1>
 
       <div className="min-w-0 space-y-4 sm:space-y-5">
-        <BalanceCard address={address} balance={balance} loading={balanceLoading} failed={balanceFailed} onRetry={onRetryBalance} />
+        <BalanceCard balance={balance} loading={balanceLoading} failed={balanceFailed} onRetry={onRetryBalance} />
         <QuickActions />
 
         {/* On phones the summary sits between the actions and the activity; on desktop it moves to the side column. */}

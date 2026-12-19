@@ -142,7 +142,6 @@ export function Dashboard() {
     <AppShell route={route} address={address} connectorName={wallet.connectorName} banners={banners} onBack={back}>
       {route === 'dashboard' && (
         <DashboardPage
-          address={address}
           balance={balance.data}
           balanceLoading={balance.isLoading}
           balanceFailed={balance.isError && balance.data === undefined}
