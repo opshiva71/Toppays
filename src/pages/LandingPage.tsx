@@ -1,62 +1,48 @@
-import { ShieldCheck, Zap, ArrowLeftRight } from 'lucide-react'
+import { useState } from 'react'
 import { ConnectWallet } from '@/components/ConnectWallet'
-import { Wordmark } from '@/components/Logo'
-import { NetworkPill } from '@/components/shell/NetworkPill'
-import { ThemeToggle } from '@/components/ThemeToggle'
+import { Sheet } from '@/components/Sheet'
+import { DashboardSection } from '@/components/landing/DashboardSection'
+import { Ecosystem } from '@/components/landing/Ecosystem'
+import { Faq } from '@/components/landing/Faq'
+import { Features } from '@/components/landing/Features'
+import { FinalCta } from '@/components/landing/FinalCta'
+import { Hero } from '@/components/landing/Hero'
+import { HowItWorks } from '@/components/landing/HowItWorks'
+import { LandingFooter } from '@/components/landing/LandingFooter'
+import { LandingHeader } from '@/components/landing/LandingHeader'
+import { UseCases } from '@/components/landing/UseCases'
+import { Why } from '@/components/landing/Why'
 
-const FEATURES = [
-  { Icon: Zap, title: 'Instant USDC', body: 'Send and receive on Arc Mainnet with finality in a block.' },
-  { Icon: ArrowLeftRight, title: 'Real swaps', body: 'Live Uniswap V3 quotes, simulated before your wallet is asked.' },
-  { Icon: ShieldCheck, title: 'You hold the keys', body: 'Your wallet signs everything. TopPay never sees a key.' },
-] as const
-
-/** Shown until a wallet is connected: brand, tagline, wallet picker and the three promises. */
+/**
+ * The marketing page, shown until a wallet is connected. Every "Connect Wallet" opens the existing wallet picker; once
+ * a wallet connects the app swaps this page for the dashboard. It is separate from the dashboard code.
+ */
 export function LandingPage({ connecting }: { connecting: boolean }) {
+  const [connectOpen, setConnectOpen] = useState(false)
+  const openConnect = () => setConnectOpen(true)
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 pb-16 pt-5 lg:px-8">
-      <header className="flex items-center justify-between">
-        <Wordmark />
-        <span className="flex items-center gap-2">
-          <NetworkPill compact />
-          <ThemeToggle />
-        </span>
-      </header>
-
-      <div className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-2 lg:gap-16 lg:py-16">
-        <section aria-label="Welcome to TopPay">
-          <p className="label">Premium USDC payments</p>
-          <h1 className="display mt-3 text-balance text-4xl font-bold leading-[1.05] tracking-tight sm:text-5xl lg:text-6xl">
-            Send. Receive. <span className="text-grad">Move Money.</span>
-          </h1>
-          <p className="mt-4 max-w-md text-pretty text-base" style={{ color: 'var(--muted)' }}>
-            A fast, simple wallet for USDC on Arc Mainnet. Pay anyone, get paid, and swap tokens, all from your own wallet.
-          </p>
-          <ul className="mt-8 hidden space-y-4 lg:block">
-            {FEATURES.map(({ Icon, title, body }) => (
-              <li key={title} className="flex items-start gap-3.5">
-                <span className="tile-icon !size-10 !rounded-xl shrink-0">
-                  <Icon className="size-5" aria-hidden="true" />
-                </span>
-                <span>
-                  <span className="block text-sm font-semibold">{title}</span>
-                  <span className="block text-sm" style={{ color: 'var(--muted)' }}>
-                    {body}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <div>
-          {connecting && (
-            <p className="mb-3 text-center text-sm" style={{ color: 'var(--muted)' }} role="status">
-              Reconnecting your wallet…
-            </p>
-          )}
-          <ConnectWallet />
-        </div>
-      </div>
+    <div className="min-h-dvh overflow-x-clip">
+      <LandingHeader onConnect={openConnect} />
+      {connecting && (
+        <p className="py-2 text-center text-sm" style={{ color: 'var(--muted)' }} role="status">
+          Reconnecting your wallet…
+        </p>
+      )}
+      <main>
+        <Hero onConnect={openConnect} />
+        <Features />
+        <HowItWorks />
+        <Why />
+        <UseCases />
+        <Ecosystem />
+        <DashboardSection onConnect={openConnect} />
+        <Faq />
+        <FinalCta onConnect={openConnect} />
+      </main>
+      <LandingFooter onConnect={openConnect} />
+      <Sheet open={connectOpen} onClose={() => setConnectOpen(false)} title="Connect your wallet">
+        <ConnectWallet plain />
+      </Sheet>
     </div>
   )
 }

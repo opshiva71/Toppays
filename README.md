@@ -10,6 +10,7 @@ Built with [Arc Studio](https://studio.arc.io)
 
 ## Features
 
+- Marketing landing page (hero, features, how it works, use cases, ecosystem, dashboard preview and FAQ) shown until a wallet is connected; its Connect Wallet buttons open the wallet picker, and the page never shows made-up balances or transactions
 - Dark and light themes: switch from the top bar or Settings; the choice is remembered on the device. Every page except the dashboard has a Back button
 - Premium design with a sidebar on desktop and a bottom navigation bar on phones: Dashboard, Send, Receive, Swap, Bridge, Gateway, Activity and Settings (each page has its own address, for example `#/send`)
 - Connect MetaMask or another browser wallet; the app reacts to account and network changes

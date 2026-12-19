@@ -18,7 +18,7 @@ function safeIcon(icon: string | undefined): string | undefined {
 }
 
 /** Wallet picker. Lists every EIP-6963 browser wallet found, falling back to the generic injected provider. */
-export function ConnectWallet() {
+export function ConnectWallet({ plain = false }: { plain?: boolean } = {}) {
   const { connectors, connect, isPending, error, variables } = useConnect()
 
   const options = useMemo(() => {
@@ -31,16 +31,20 @@ export function ConnectWallet() {
   const message = friendlyConnectError(error)
 
   return (
-    <section className="card mx-auto w-full max-w-md p-6 sm:p-8">
-      <div className="tile-icon mb-5 !size-12 !rounded-2xl">
-        <Wallet className="size-6 text-white" />
-      </div>
-      <h2 className="display text-balance text-2xl font-semibold sm:text-3xl">Connect your wallet</h2>
-      <p className="mt-2 text-pretty text-sm" style={{ color: 'var(--muted)' }}>
+    <section className={plain ? 'w-full' : 'card mx-auto w-full max-w-md p-6 sm:p-8'}>
+      {!plain && (
+        <>
+          <div className="tile-icon mb-5 !size-12 !rounded-2xl">
+            <Wallet className="size-6 text-white" />
+          </div>
+          <h2 className="display text-balance text-2xl font-semibold sm:text-3xl">Connect your wallet</h2>
+        </>
+      )}
+      <p className={`${plain ? '' : 'mt-2 '}text-pretty text-sm`} style={{ color: 'var(--muted)' }}>
         Connect MetaMask or another browser wallet. TopPay never asks for your seed phrase or private key.
       </p>
 
-      <div className="mt-6 space-y-2">
+      <div className={`${plain ? 'mt-4' : 'mt-6'} space-y-2`}>
         {noWallet ? (
           <div className="inner p-4 text-sm" style={{ color: 'var(--ink-2)' }}>
             No browser wallet detected. Install a wallet extension, then reload this page.
