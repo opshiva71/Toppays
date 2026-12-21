@@ -8,7 +8,7 @@ import { MAINNET_NETWORKS, type CctpNetwork } from '../src/services/cctp/cctpCon
 import {
   MESSAGE_TRANSMITTER_V2_ABI, TOKEN_MESSENGER_V2_ABI, getPublicClient, readNonceUsed, readUsdcBalance, viemChainFor,
 } from '../src/services/cctp/cctpContractService'
-import { getFastAllowance, getFeeTiers, lookupMessages } from '../src/services/cctp/cctpAttestationService'
+import { forwardFeeFor, getFastAllowance, getFeeTiers, lookupMessages } from '../src/services/cctp/cctpAttestationService'
 import { quoteTransfer } from '../src/services/cctp/cctpBridgeService'
 import { validateNetwork } from '../src/services/cctp/cctpNetworkValidator'
 import { TransferTracker } from '../src/services/cctp/cctpTransactionTracker'
@@ -42,15 +42,19 @@ function tableAddress(doc: string, heading: string, name: string): string | null
 console.log('--- Circle documentation cross-check')
 const [addressDoc, domainDoc, usdcDoc] = await Promise.all([
   fetchDoc('/cctp/references/contract-addresses.md'),
-  fetchDoc('/cctp/concepts/supported-chains-and-domains.md'),
+  fetchDoc('/crosschain-transfers/supported-blockchains.md'),
   fetchDoc('/stablecoins/usdc-contract-addresses.md'),
 ])
 const testnetAt = usdcDoc.indexOf('\n## Testnet')
 const mainnetUsdcDoc = testnetAt > 0 ? usdcDoc.slice(0, testnetAt) : usdcDoc
 for (const network of MAINNET_NETWORKS) {
   const name = docName(network)
-  const domainRow = domainDoc.split('\n').find((line) => new RegExp(`^\\|\\s*\\d+\\s*\\|\\s*${name}\\s*\\|`).test(line))
-  const docDomain = domainRow ? Number(domainRow.split('|')[1]) : null
+  // Circle's table: | Blockchain | Domain ID | Standard | Fast | Upfront fees | Forwarding Service | CCTP for non-USDC |
+  const domainRow = domainDoc.split('\n').find((line) => new RegExp(`^\\|\\s*${name}\\s*\\|\\s*\\d+\\s*\\|`).test(line))
+  const cells = domainRow ? domainRow.split('|').map((cell) => cell.trim()) : []
+  const docDomain = domainRow ? Number(cells[2]) : null
+  const docFast = cells[4] === '✅'
+  const docForwarding = cells[6] === '✅'
   const messenger = tableAddress(addressDoc, 'TokenMessengerV2', name)
   const transmitter = tableAddress(addressDoc, 'MessageTransmitterV2', name)
   const minter = tableAddress(addressDoc, 'TokenMinterV2', name)
@@ -58,9 +62,9 @@ for (const network of MAINNET_NETWORKS) {
   const docUsdc = usdcRow?.match(/0x[0-9a-fA-F]{40}/)?.[0] ?? null
   const same = (a: string | null, b: Address) => a !== null && getAddress(a.toLowerCase()) === b
   ok(
-    `${network.name}: domain, TokenMessengerV2, MessageTransmitterV2, TokenMinterV2 and USDC match Circle's tables`,
-    docDomain === network.domain && same(messenger, network.tokenMessenger) && same(transmitter, network.messageTransmitter) && same(minter, network.tokenMinter) && same(docUsdc, network.usdc),
-    `domain ${docDomain}/${network.domain}`,
+    `${network.name}: domain, Fast Transfer source, Forwarding Service destination, contracts and USDC match Circle's tables`,
+    docDomain === network.domain && docFast === network.fastTransferSource && docForwarding === network.forwardingDestination && same(messenger, network.tokenMessenger) && same(transmitter, network.messageTransmitter) && same(minter, network.tokenMinter) && same(docUsdc, network.usdc),
+    `domain ${docDomain}/${network.domain}, fast ${docFast}/${network.fastTransferSource}, forwarding ${docForwarding}/${network.forwardingDestination}`,
   )
 }
 
@@ -78,6 +82,11 @@ const baseNet = MAINNET_NETWORKS.find((network) => network.id === 'base') as Cct
 for (const [from, to] of [[baseNet, arc], [arc, baseNet], [MAINNET_NETWORKS[1], arc]] as const) {
   const tiers = await getFeeTiers('mainnet', from.domain, to.domain).catch(() => null)
   ok(`fee quote ${from.name} to ${to.name}`, tiers !== null && tiers.some((tier) => tier.finalityThreshold === 2000 && tier.minimumFee === 0), tiers ? tiers.map((tier) => `${tier.finalityThreshold}:${tier.minimumFee}bps`).join(' ') : 'unavailable')
+}
+for (const [from, to] of [[baseNet, arc], [arc, baseNet], [MAINNET_NETWORKS[1], arc]] as const) {
+  const tiers = await getFeeTiers('mainnet', from.domain, to.domain, undefined, true).catch(() => null)
+  const standard = tiers ? forwardFeeFor(tiers, 'standard') : null
+  ok(`Forwarding Service fee quote ${from.name} to ${to.name}`, standard !== null && standard > 0n && standard < 2_000_000n, standard === null ? 'unavailable' : `${Number(standard) / 1e6} USDC (med)`)
 }
 const allowance = await getFastAllowance('mainnet').catch(() => null)
 ok('Fast Transfer allowance endpoint answers', allowance !== null && allowance > 0, allowance === null ? 'unavailable' : `${Math.round(allowance).toLocaleString()} USDC`)

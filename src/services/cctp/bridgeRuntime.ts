@@ -7,7 +7,7 @@ import { createWalletClient, custom, erc20Abi, numberToHex, type Address, type E
 import type { Connector } from 'wagmi'
 import { getFees } from '../send'
 import type { CctpNetwork } from './cctpConfig'
-import { TOKEN_MESSENGER_V2_ABI, addressToBytes32, getPublicClient, viemChainFor } from './cctpContractService'
+import { FORWARDING_HOOK_DATA, TOKEN_MESSENGER_V2_ABI, addressToBytes32, getPublicClient, viemChainFor } from './cctpContractService'
 import type { BridgeSigner } from './cctpBridgeService'
 import { TransferTracker, browserStorage } from './cctpTransactionTracker'
 
@@ -81,7 +81,7 @@ async function gasPrice(network: CctpNetwork, client: PublicClient): Promise<big
 }
 
 /** Estimates what the source chain will charge for the approval (if needed) and the burn. Never signs. */
-export async function estimateSourceFee(params: { source: CctpNetwork; destination: CctpNetwork; owner: Address; recipient: Address; amount: bigint; approvalNeeded: boolean; maxFee: bigint; minFinalityThreshold: number }): Promise<FeeEstimate> {
+export async function estimateSourceFee(params: { source: CctpNetwork; destination: CctpNetwork; owner: Address; recipient: Address; amount: bigint; approvalNeeded: boolean; maxFee: bigint; minFinalityThreshold: number; forward?: boolean }): Promise<FeeEstimate> {
   const { source, owner, amount } = params
   const client = getPublicClient(source)
   const price = await gasPrice(source, client)
@@ -97,15 +97,14 @@ export async function estimateSourceFee(params: { source: CctpNetwork; destinati
     approximate = true // the burn below cannot be simulated until the approval exists
     units += TYPICAL_BURN_GAS
   } else {
-    units += await client
-      .estimateContractGas({
-        account: owner, address: source.tokenMessenger, abi: TOKEN_MESSENGER_V2_ABI, functionName: 'depositForBurn',
-        args: [amount, params.destination.domain, addressToBytes32(params.recipient), source.usdc, addressToBytes32('0x0000000000000000000000000000000000000000'), params.maxFee, params.minFinalityThreshold],
-      })
-      .catch(() => {
-        approximate = true
-        return TYPICAL_BURN_GAS
-      })
+    const common = [amount, params.destination.domain, addressToBytes32(params.recipient), source.usdc, addressToBytes32('0x0000000000000000000000000000000000000000'), params.maxFee, params.minFinalityThreshold] as const
+    const estimate = params.forward
+      ? client.estimateContractGas({ account: owner, address: source.tokenMessenger, abi: TOKEN_MESSENGER_V2_ABI, functionName: 'depositForBurnWithHook', args: [...common, FORWARDING_HOOK_DATA] })
+      : client.estimateContractGas({ account: owner, address: source.tokenMessenger, abi: TOKEN_MESSENGER_V2_ABI, functionName: 'depositForBurn', args: common })
+    units += await estimate.catch(() => {
+      approximate = true
+      return TYPICAL_BURN_GAS
+    })
   }
   return { nativeWei: (units * 125n * price) / 100n, symbol: source.nativeCurrency.symbol, approximate }
 }

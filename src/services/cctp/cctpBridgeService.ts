@@ -14,11 +14,11 @@ import { getFees } from '../send'
 import { decodeRevertData, findRevertData } from '../uniswap'
 import { collectMessages } from '../rpc'
 import {
-  AttestationError, feeBpsFor, getFastAllowance, getFeeTiers, lookupMessagesByNonce, maxFeeFor, protocolFeeFor, pollAttestation, requestReattestation, type IrisMessage,
+  AttestationError, feeBpsFor, forwardFeeFor, getFastAllowance, getFeeTiers, lookupMessages, lookupMessagesByNonce, maxFeeFor, maxFeeForForwarding, protocolFeeFor, pollAttestation, requestReattestation, type IrisMessage,
 } from './cctpAttestationService'
 import { FINALITY, networksFor, type CctpEnvironment, type CctpNetwork } from './cctpConfig'
 import {
-  MESSAGE_TRANSMITTER_V2_ABI, TOKEN_MESSENGER_V2_ABI, addressToBytes32, assertBurnMessage, assertSameBurn, bytes32ToAddress, decodeBurnMessage,
+  FORWARDING_HOOK_DATA, MESSAGE_TRANSMITTER_V2_ABI, TOKEN_MESSENGER_V2_ABI, addressToBytes32, assertBurnMessage, assertSameBurn, bytes32ToAddress, decodeBurnMessage,
   extractBurnFromReceipt, extractMintFromReceipt, getPublicClient, messageHash, readNonceUsed, readUsdcAllowance, readUsdcBalance, viemChainFor,
 } from './cctpContractService'
 import { getNetworkValidation, validateRoute } from './cctpNetworkValidator'
@@ -39,6 +39,12 @@ export interface BridgeEnv {
   onProgress?: (note: string) => void
   /** Overrides for tests and fast chains. */
   attestationTimeoutMs?: number
+  /** How long to wait for Circle's forwarded mint, counted from the first wait and saved with the transfer (default 5 minutes; Circle normally mints within seconds of the attestation). */
+  forwardTimeoutMs?: number
+  /** Poll interval override, for tests. */
+  pollMs?: number
+  /** After the destination shows the message as used, how long to wait for Circle to report the mint transaction before settling for "executed" (default 45 seconds). */
+  forwardGraceMs?: number
   /** Stop (without error) when the next step is this one. The app uses 'mint' so a page load never opens a wallet prompt on its own. */
   stopBefore?: Step
 }
@@ -69,6 +75,8 @@ export interface TransferRequest {
   amount: bigint
   recipient: Address
   speed: 'standard' | 'fast'
+  /** Let Circle's Forwarding Service mint on the destination (a forwarding fee is added to maxFee). */
+  forward?: boolean
 }
 
 export interface TransferQuote {
@@ -81,7 +89,9 @@ export interface TransferQuote {
   feeVerified: boolean
   /** The protocol fee at the quoted rate (0 when Circle quotes 0). Deducted from the amount minted. */
   protocolFeeEstimate: bigint
-  /** What the recipient should receive after the protocol fee (an estimate until the mint). */
+  /** Circle's quoted Forwarding Service fee, or null when forwarding is off or Circle did not quote it. */
+  forwardFee: bigint | null
+  /** What the recipient should receive after the protocol fee (and the forwarding fee, when used). An estimate until the mint. */
   estimatedReceive: bigint
   balance: bigint
   allowance: bigint
@@ -104,6 +114,7 @@ export function validateRecipientAddress(value: string, destination: CctpNetwork
 /** Reads real balances, allowance, limits and the current Circle fee, and validates the route. Nothing is signed. */
 export async function quoteTransfer(env: BridgeEnv, request: TransferRequest): Promise<TransferQuote> {
   const { source, destination, amount, speed } = request
+  const forward = request.forward === true
   const [sourceValidation, destinationValidation] = await Promise.all([getNetworkValidation(source), getNetworkValidation(destination)])
   const verdict = validateRoute({ source, destination, speed, amount, sourceValidation, destinationValidation })
 
@@ -113,23 +124,27 @@ export async function quoteTransfer(env: BridgeEnv, request: TransferRequest): P
     readUsdcAllowance(client, source, env.signer.address),
   ])
   const reasons = [...verdict.reasons]
+  if (forward && !destination.forwardingDestination) reasons.push(`Circle's Forwarding Service does not list ${destination.name} as a destination. Complete the transfer yourself instead.`)
   if (amount > balance) reasons.push(`Your USDC balance on ${source.name} is lower than this amount.`)
 
   let maxFee = 0n
   let feeBps: number | null = null
-  if (verdict.ok) {
+  let forwardFee: bigint | null = null
+  if (verdict.ok && !(forward && !destination.forwardingDestination)) {
     try {
-      const tiers = await getFeeTiers(env.environment, source.domain, destination.domain, env.signal)
+      const tiers = await getFeeTiers(env.environment, source.domain, destination.domain, env.signal, forward)
       feeBps = feeBpsFor(tiers, speed)
-      maxFee = maxFeeFor(amount, tiers, speed)
+      maxFee = forward ? maxFeeForForwarding(amount, tiers, speed) : maxFeeFor(amount, tiers, speed)
+      if (forward) forwardFee = forwardFeeFor(tiers, speed)
       if (speed === 'fast') {
         const allowanceUsdc = await getFastAllowance(env.environment, env.signal)
         if (Number(amount) / 1e6 > allowanceUsdc) reasons.push('Circle’s Fast Transfer allowance is too low for this amount right now. Use Standard Transfer.')
-        if (maxFee >= amount) reasons.push('This amount is too small to cover the Fast Transfer fee.')
+        if (!forward && maxFee >= amount) reasons.push('This amount is too small to cover the Fast Transfer fee.')
       }
+      if (forward && maxFee >= amount) reasons.push('This amount is too small to cover the Forwarding Service fee.')
     } catch (error) {
-      // Without Circle's fee quote nothing about the fee is shown as fact. A Fast Transfer needs it, so it is blocked.
-      if (speed === 'fast') reasons.push(error instanceof Error ? error.message : 'Circle’s fee service is unavailable. Use Standard Transfer.')
+      // Without Circle's fee quote nothing about the fee is shown as fact. A Fast Transfer or a forwarded transfer needs it, so it is blocked.
+      if (speed === 'fast' || forward) reasons.push(error instanceof Error ? error.message : 'Circle’s fee service is unavailable. Use Standard Transfer.')
     }
   }
   const protocolFee = feeBps === null ? 0n : protocolFeeFor(amount, feeBps)
@@ -141,7 +156,9 @@ export async function quoteTransfer(env: BridgeEnv, request: TransferRequest): P
     feeBps,
     feeVerified: feeBps !== null,
     protocolFeeEstimate: protocolFee,
-    estimatedReceive: amount > protocolFee ? amount - protocolFee : 0n,
+    forwardFee,
+    // With the Forwarding Service Circle collected the whole maxFee in every real transfer, so the estimate is amount - maxFee.
+    estimatedReceive: forward ? (amount > maxFee ? amount - maxFee : 0n) : amount > protocolFee ? amount - protocolFee : 0n,
     balance,
     allowance,
     approvalNeeded: allowance < amount,
@@ -170,6 +187,7 @@ export function createTransferRecord(env: BridgeEnv, quote: TransferQuote): Brid
     speed,
     maxFee: quote.maxFee.toString(),
     minFinalityThreshold: quote.minFinalityThreshold,
+    ...(quote.request.forward ? { forward: true, forwardFee: (quote.forwardFee ?? 0n).toString() } : {}),
     createdAt: now,
     updatedAt: now,
     approvalNeeded: quote.approvalNeeded,
@@ -268,16 +286,21 @@ export async function burnStep(env: BridgeEnv, id: string): Promise<BridgeTransf
 
   const wallet = await walletOn(env, source)
   env.onProgress?.('Confirm the burn in your wallet')
-  const params = {
-    account: env.signer.address,
-    address: source.tokenMessenger,
-    abi: TOKEN_MESSENGER_V2_ABI,
-    functionName: 'depositForBurn',
-    args: [amount, transfer.destinationDomain, addressToBytes32(transfer.recipient), source.usdc, addressToBytes32(zeroAddress), BigInt(transfer.maxFee), transfer.minFinalityThreshold],
-  } as const
-  await client.simulateContract(params)
-  const gas = ((await client.estimateContractGas(params)) * 125n) / 100n
-  const hash = await wallet.writeContract({ ...withoutAccount(params), account: wallet.account ?? env.signer.address, chain: viemChainFor(source), gas, ...(await feeOverrides(source)) })
+  const common = [amount, transfer.destinationDomain, addressToBytes32(transfer.recipient), source.usdc, addressToBytes32(zeroAddress), BigInt(transfer.maxFee), transfer.minFinalityThreshold] as const
+  const account = wallet.account ?? env.signer.address
+  const fees = await feeOverrides(source)
+  let hash: Hash
+  if (transfer.forward) {
+    const params = { account: env.signer.address, address: source.tokenMessenger, abi: TOKEN_MESSENGER_V2_ABI, functionName: 'depositForBurnWithHook', args: [...common, FORWARDING_HOOK_DATA] } as const
+    await client.simulateContract(params)
+    const gas = ((await client.estimateContractGas(params)) * 125n) / 100n
+    hash = await wallet.writeContract({ ...withoutAccount(params), account, chain: viemChainFor(source), gas, ...fees })
+  } else {
+    const params = { account: env.signer.address, address: source.tokenMessenger, abi: TOKEN_MESSENGER_V2_ABI, functionName: 'depositForBurn', args: common } as const
+    await client.simulateContract(params)
+    const gas = ((await client.estimateContractGas(params)) * 125n) / 100n
+    hash = await wallet.writeContract({ ...withoutAccount(params), account, chain: viemChainFor(source), gas, ...fees })
+  }
   // Persist the hash the instant the wallet returns it: a refresh from here on resumes this exact transaction.
   return env.tracker.patch(id, { burnTx: hash, failure: undefined })
 }
@@ -308,6 +331,7 @@ export async function confirmBurnStep(env: BridgeEnv, id: string): Promise<Bridg
     mintRecipient: transfer.recipient,
     depositor: getAddress(burn.depositor),
     minFinalityThreshold: transfer.minFinalityThreshold,
+    hookData: transfer.forward ? FORWARDING_HOOK_DATA : '0x',
   })
   if (burn.depositor.toLowerCase() !== transfer.account.toLowerCase()) {
     throw new BridgeError('await-burn', 'This burn was made by a different wallet than the one tracking it.', false)
@@ -370,13 +394,16 @@ export async function attestStep(env: BridgeEnv, id: string): Promise<BridgeTran
  * a successful transaction whose official events show this exact message nonce, minted to this recipient, with
  * the minted amount plus fee equal to the burn.
  */
-async function verifyMintTransaction(client: PublicClient, destination: CctpNetwork, hash: Hash, transfer: BridgeTransfer) {
+async function verifyMintReceipt(client: PublicClient, destination: CctpNetwork, hash: Hash, transfer: BridgeTransfer) {
   const receipt = await client.getTransactionReceipt({ hash })
   const mint = extractMintFromReceipt(receipt, destination)
   if (!transfer.eventNonce || mint.nonce?.toLowerCase() !== transfer.eventNonce.toLowerCase()) return null
   if (mint.mintRecipient.toLowerCase() !== transfer.recipient.toLowerCase()) return null
   if (mint.amount + mint.feeCollected !== BigInt(transfer.amount)) return null
-  return mint
+  return { mint, receipt }
+}
+async function verifyMintTransaction(client: PublicClient, destination: CctpNetwork, hash: Hash, transfer: BridgeTransfer) {
+  return (await verifyMintReceipt(client, destination, hash, transfer))?.mint ?? null
 }
 
 /** The message nonce is already used on the destination: record that, and attach the mint transaction when it can be verified. */
@@ -404,6 +431,97 @@ async function recordExecutedMessage(env: BridgeEnv, id: string, destination: Cc
     failure: undefined,
     note: 'This transfer was already executed on the destination chain (the message nonce is used). The mint transaction could not be verified here: check the recipient’s balance on the destination explorer.',
   })
+}
+
+/**
+ * The Forwarding Service minted for the user. Circle's report of the mint is a hint: it is accepted only after the
+ * destination receipt shows this exact message nonce minted to this recipient, with the amount and fee adding up to
+ * the burn. The recipient's USDC balance change is checked as well.
+ */
+async function recordForwardedMint(env: BridgeEnv, id: string, destination: CctpNetwork, client: PublicClient): Promise<BridgeTransfer> {
+  const transfer = mustGet(env, id)
+  const hint = transfer.mintTxHint
+  if (hint) {
+    const verified = await verifyMintReceipt(client, destination, hint, transfer).catch(() => null)
+    if (verified) {
+      const { mint, receipt } = verified
+      const before = await readBalanceAt(client, destination, transfer.recipient, receipt.blockNumber - 1n).catch(() => null)
+      const after = await readBalanceAt(client, destination, transfer.recipient, receipt.blockNumber).catch(() => null)
+      const delta = before === null || after === null ? null : after - before
+      const balanceCheck = delta !== null && (delta > mint.amount ? delta - mint.amount : mint.amount - delta) <= 2n ? 'verified' : 'inconclusive'
+      return env.tracker.patch(id, {
+        mintTx: hint,
+        mintConfirmed: true,
+        forwarded: true,
+        received: mint.amount.toString(),
+        feeCollected: mint.feeCollected.toString(),
+        balanceCheck,
+        recovery: undefined,
+        failure: undefined,
+        note: 'Circle completed this transfer with the Forwarding Service. The destination receipt was checked and matches.',
+      })
+    }
+  }
+  return recordExecutedMessage(env, id, destination, client)
+}
+
+/**
+ * Forwarding Service: waits for Circle to mint on the destination. No wallet is involved. Finishes only when the
+ * message nonce is used on the destination (and records the verified mint transaction), or stops when Circle
+ * reports a failure (the attestation stays valid, so the user can still mint by hand) or when the wait runs out
+ * (the transfer stays resumable).
+ */
+export async function forwardStep(env: BridgeEnv, id: string): Promise<BridgeTransfer> {
+  let transfer = mustGet(env, id)
+  if (transfer.mintConfirmed || transfer.executedElsewhere) return transfer
+  if (!transfer.forward) throw new BridgeError('forward', 'This transfer is not using the Forwarding Service.', false)
+  if (!transfer.attestation || !transfer.eventNonce || !transfer.burnTx) throw new BridgeError('forward', 'The attestation is not ready.', false)
+  const destination = netById(transfer.environment, transfer.destinationId)
+  const client = clientOf(env, destination)
+  const nonce = transfer.eventNonce
+  const burnTx = transfer.burnTx
+  // The wait is counted from the first time it began and saved, so a refresh or a new session cannot restart it.
+  const started = transfer.forwardWaitStart ?? Date.now()
+  if (!transfer.forwardWaitStart) transfer = env.tracker.patch(id, { forwardWaitStart: started })
+  let usedSeenAt: number | undefined
+  for (let attempt = 0; ; attempt += 1) {
+    if (env.signal?.aborted) return mustGet(env, id)
+    const used = await readNonceUsed(client, destination, nonce).catch(() => null)
+    let state: string | undefined
+    const lookup = await lookupMessages(env.environment, transfer.sourceDomain, burnTx, env.signal).catch(() => null)
+    if (lookup?.kind === 'ok') {
+      const mine = lookup.messages.find((candidate) => candidate.eventNonce.toLowerCase() === nonce.toLowerCase())
+      const reported = mine?.forwardTxHash ?? mine?.destinationMintTxHash
+      state = mine?.forwardState
+      if (reported && reported !== mustGet(env, id).mintTxHint) transfer = env.tracker.patch(id, { mintTxHint: reported })
+    }
+    if (used === true) {
+      // Circle's report of the mint can lag a few seconds behind the chain: give it a short grace period to name the
+      // transaction, so the mint can be verified, before settling for "executed" without a receipt.
+      usedSeenAt ??= Date.now()
+      const reported = mustGet(env, id).mintTxHint
+      const proven = reported ? await verifyMintReceipt(client, destination, reported, mustGet(env, id)).catch(() => null) : null
+      if (proven || Date.now() - usedSeenAt >= (env.forwardGraceMs ?? 45_000)) return recordForwardedMint(env, id, destination, client)
+    } else if (state && /fail/i.test(state)) {
+      return env.tracker.patch(id, {
+        forwardFailed: true,
+        failure: undefined,
+        note: 'Circle’s Forwarding Service could not complete this transfer. Your USDC is safe and the attestation is still valid: complete the mint yourself (you need gas on the destination).',
+      })
+    }
+    env.onProgress?.(`Circle is minting on ${destination.name}${state ? ` (${state.toLowerCase()})` : ''}`)
+    if (used !== true && Date.now() - started > (env.forwardTimeoutMs ?? 5 * 60_000)) {
+      // Circle has not minted and has not said it failed (for example it cannot forward this particular burn). The
+      // attestation is valid, so hand the mint to the user. If Circle does mint in the meantime the nonce becomes
+      // used and the manual mint step sees that and never mints twice.
+      return env.tracker.patch(id, {
+        forwardFailed: true,
+        failure: undefined,
+        note: 'Circle has not minted this transfer. Your USDC is safe and the attestation is valid: complete the mint yourself (you need gas on the destination). If Circle mints it in the meantime, TopPay detects that and will not mint twice.',
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, env.pollMs ?? (attempt < 10 ? 3_000 : 8_000)))
+  }
 }
 
 /**
@@ -543,6 +661,14 @@ export async function advanceTransfer(env: BridgeEnv, id: string): Promise<Bridg
           case 'attest':
             await attestStep(env, id)
             break
+          case 'forward': {
+            await forwardStep(env, id)
+            // Still waiting for Circle, or Circle did not mint and the user now has to: stop here instead of looping or
+            // opening a wallet prompt nobody asked for. Resuming continues the wait or starts the manual mint.
+            const after = mustGet(env, id)
+            if (nextStep(after) === 'forward' || after.forwardFailed) return after
+            break
+          }
           case 'mint':
             if (transfer.recovery) env.tracker.patch(id, { recovery: undefined })
             await mintStep(env, id)
@@ -573,11 +699,11 @@ export function clearFailure(env: BridgeEnv, id: string): BridgeTransfer {
  * Resume tracking a burn made earlier (for example before a refresh): reads the real receipt, decodes the CCTP
  * message, and creates a record that continues from attestation. Checks everything against the chain.
  */
-export async function trackExistingBurn(env: BridgeEnv, params: { source: CctpNetwork; txHash: Hash }): Promise<BridgeTransfer> {
+export async function trackExistingBurn(env: BridgeEnv, params: { source: CctpNetwork; txHash: Hash; receipt?: Awaited<ReturnType<PublicClient['getTransactionReceipt']>> }): Promise<BridgeTransfer> {
   const existing = env.tracker.findByBurnTx(env.signer.address, params.txHash)
   if (existing) return existing
   const client = clientOf(env, params.source)
-  const receipt = await receiptOrNull(client, params.txHash, params.source)
+  const receipt = params.receipt ?? (await receiptOrNull(client, params.txHash, params.source))
   if (!receipt) throw new BridgeError('await-burn', `That transaction was not found on ${params.source.name}.`, false)
   const burn = extractBurnFromReceipt(receipt, params.source)
   const destination = networksFor(env.environment).find((candidate) => candidate.domain === burn.destinationDomain)
@@ -589,6 +715,7 @@ export async function trackExistingBurn(env: BridgeEnv, params: { source: CctpNe
     throw new BridgeError('await-burn', 'This transfer belongs to a different wallet. Connect the wallet that sent or receives it.', false)
   }
   assertBurnMessage(burn.message, { sourceNetwork: params.source, destinationNetwork: destination, amount: burn.amount, mintRecipient: recipient, depositor: burn.depositor })
+  const forward = decodeBurnMessage(burn.message).body.hookData.toLowerCase().startsWith(FORWARDING_HOOK_DATA.slice(0, 26).toLowerCase())
   const now = Date.now()
   return env.tracker.upsert({
     v: 1,
@@ -613,6 +740,7 @@ export async function trackExistingBurn(env: BridgeEnv, params: { source: CctpNe
     message: burn.message,
     sourceMessageHash: burn.sourceMessageHash,
     mintConfirmed: false,
+    ...(forward ? { forward: true } : {}),
   })
 }
 
@@ -661,10 +789,32 @@ export async function trackByIdentifier(env: BridgeEnv, params: { source: CctpNe
   const receipt = await receiptOrNull(client, hash, params.source)
   if (receipt) {
     try {
-      return { transfer: await trackExistingBurn(env, { source: params.source, txHash: hash }), how: 'transaction' }
+      return { transfer: await trackExistingBurn(env, { source: params.source, txHash: hash, receipt }), how: 'transaction' }
     } catch (error) {
       throw wrap(error)
     }
+  }
+
+  // No receipt does not always mean "no such transaction": public RPC nodes are load balanced and can differ in how
+  // much transaction history they return. If Circle itself has a message for this source transaction, the transaction
+  // exists, so ask the nodes again and, failing that, say exactly that instead of "nothing was found".
+  const byTransaction = await lookupMessages(env.environment, params.source.domain, hash, env.signal).catch(() => null)
+  if (byTransaction?.kind === 'ok' && byTransaction.messages.length > 0) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, env.pollMs ?? 1_500))
+      const again = await receiptOrNull(client, hash, params.source)
+      if (again) {
+        try {
+          return { transfer: await trackExistingBurn(env, { source: params.source, txHash: hash, receipt: again }), how: 'transaction' }
+        } catch (error) {
+          throw wrap(error)
+        }
+      }
+    }
+    throw new TrackError(
+      'network',
+      `Circle’s service knows a transfer for this transaction, but ${params.source.name}’s RPC nodes did not return it just now (public nodes can differ in how much history they keep). TopPay will not show a transfer it cannot verify onchain. Nothing was saved. Try again in a moment.`,
+    )
   }
 
   const byNonce = await lookupMessagesByNonce(env.environment, params.source.domain, hash, env.signal).catch((error: unknown) => {

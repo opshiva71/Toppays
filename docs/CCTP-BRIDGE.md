@@ -98,11 +98,33 @@ from the chain, verifies it, and continues from the attestation.
 - You need gas on both networks: the source (to approve and burn) and the destination (to mint; on Arc gas is USDC).
   If the destination has no gas, your USDC stays safe and you can complete the transfer later from Bridge history.
 
+## Circle Forwarding Service ("Circle mints it")
+
+By default you sign the mint on the destination network, which needs some of that network's gas token (on Arc, USDC). The **Completion** choice on the Bridge page lets you pick **Circle mints it** instead: the burn carries Circle's `cctp-forward` hook, Circle signs the attestation and submits the mint, and you need no gas on the destination.
+
+- **Where it is available.** Only destinations Circle lists for the Forwarding Service in its supported-blockchains table. All 11 networks here are listed and `bun run verify:cctp` re-checks that column against Circle's live docs. If a destination is ever not listed the option is disabled with the reason.
+- **Fee.** Circle's Iris fee API (`/v2/burn/USDC/fees/{src}/{dst}?forward=true`) returns a gas-based `forwardFee`. TopPay uses the `med` level Circle recommends and adds it to the protocol fee, so `maxFee` covers both. Measured on testnet, Circle collected the whole `maxFee`, so the receive estimate is `amount - maxFee`. If `maxFee` were too low Circle would run the transfer as Standard with forwarding, so a Fast transfer always includes the buffer.
+- **Burn.** `depositForBurnWithHook(amount, domain, recipient, usdc, 0x0 destinationCaller, maxFee, finality, hookData)` with the 32-byte hook `0x636374702d666f72776172640000...00` (magic `cctp-forward`, version 0, no extra data). The destination caller stays empty, so Circle may mint.
+- **Verification.** After the burn, TopPay checks the emitted message carries exactly that hook and an empty destination caller, then waits for Circle's attestation as usual. It does not trust Circle's reported mint: the transfer is marked complete only when the destination receipt shows this exact message nonce minted to this recipient with amount plus fee equal to the burn, and the recipient's USDC balance change is checked. If the chain shows the message used but Circle has not named the mint transaction, TopPay waits up to 45 seconds for it, then records "executed" without claiming a verified mint.
+- **If forwarding fails.** If Circle reports a failed forward the transfer is not lost: the attestation stays valid, the record shows a note, and **Complete transfer** lets you mint yourself (you then need gas on the destination).
+- **Status.** The stage "Circle mints on destination" shows "Circle is minting" until the receipt is verified; resuming after a refresh keeps waiting without any wallet prompt.
+- **Not used.** CCTP "upfront fees" (`TokenMessengerWithFees`, signed quotes from the USDC Quote API) are not implemented: they need a signed quote service and are a separate design. Circle lists Arc and the other networks here as supporting them.
+
+## Audit against Circle's current documentation
+
+Last checked against developers.circle.com on 21 December 2026 (see its CCTP release notes):
+
+- TokenMessengerV2, MessageTransmitterV2, TokenMinterV2, USDC addresses and domains for all 11 networks still match (`bun run verify:cctp`).
+- Fast Transfer source availability per network still matches Circle's table (Arc, Avalanche, Polygon PoS and Sonic are Standard-only sources).
+- Standard Transfers remain free; Fast Transfer fees come from the live fee API and allowance. Arc's Standard attestation is about 0.5 seconds in Circle's finality table.
+- Circle moved its supported-blockchains page to `/crosschain-transfers/supported-blockchains.md`; the live check follows the new location.
+- Circle added more CCTP networks (for example Linea, Monad, HyperEVM, Plasma, Sei, Solana, X Layer). They are intentionally not enabled here: each must pass TopPay's onchain validation before it is listed.
+
 ## Tests
 
 | Command | What it does |
 | --- | --- |
-| `bun run test:cctp` | 25 offline tests: message codec and verification, API parsing and polling (outages, rate limits, timeouts), receipt decoding, tracker, route validation, duplicate protection, failure recovery. |
+| `bun run test:cctp` | 52 offline tests: message codec and verification, API parsing and polling (outages, rate limits, timeouts), receipt decoding, tracker, route validation, duplicate protection, failure recovery, and the Forwarding Service (hook data, fees, burn call, receipt-proven mint, failure fallback). |
 | `bun run verify:cctp` | Live and read-only: cross-checks all networks against Circle's docs, validates every network onchain, calls Circle's fee and allowance APIs, decodes real mainnet events, tests RPC fallback, reads a real quote. |
 | `CCTP_TEST_KEY_FILE=<file> bun run e2e:cctp-testnet` | Real transfers on **testnets** (Arc Testnet and Base Sepolia, both directions) with a throwaway test key: approve, burn, attestation, mint, verification, duplicate checks. Refuses mainnet. Fund the key from https://faucet.circle.com. |
 

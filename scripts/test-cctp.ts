@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict'
 import { concat, encodeAbiParameters, encodeEventTopics, getAddress, keccak256, pad, toHex, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type TransactionReceipt, type WalletClient } from 'viem'
 import {
-  AttestationError, feeBpsFor, lookupMessages, lookupMessagesByNonce, maxFeeFor, parseIrisMessage, pollAttestation, pollDelayMs, protocolFeeFor,
+  AttestationError, feeBpsFor, forwardFeeFor, getFeeTiers, lookupMessages, lookupMessagesByNonce, maxFeeFor, maxFeeForForwarding, parseIrisMessage, pollAttestation, pollDelayMs, protocolFeeFor,
 } from '../src/services/cctp/cctpAttestationService'
-import { advanceTransfer, burnStep, createTransferRecord, mintStep, reconcileDestination, trackByIdentifier, TrackError, validateRecipientAddress, type BridgeEnv, type TransferQuote } from '../src/services/cctp/cctpBridgeService'
+import { advanceTransfer, burnStep, forwardStep, createTransferRecord, mintStep, reconcileDestination, trackByIdentifier, TrackError, validateRecipientAddress, type BridgeEnv, type TransferQuote } from '../src/services/cctp/cctpBridgeService'
 import { findNetwork, MAINNET_NETWORKS, TESTNET_NETWORKS, type CctpNetwork } from '../src/services/cctp/cctpConfig'
 import {
-  MESSAGE_TRANSMITTER_V2_ABI, TOKEN_MESSENGER_V2_ABI, addressToBytes32, assertBurnMessage, assertSameBurn, bytes32ToAddress, decodeBurnMessage, extractBurnFromReceipt, extractMintFromReceipt, messageHash,
+  FORWARDING_HOOK_DATA, MESSAGE_TRANSMITTER_V2_ABI, TOKEN_MESSENGER_V2_ABI, addressToBytes32, assertBurnMessage, assertSameBurn, bytes32ToAddress, decodeBurnMessage, extractBurnFromReceipt, extractMintFromReceipt, messageHash,
 } from '../src/services/cctp/cctpContractService'
 import { validateRoute } from '../src/services/cctp/cctpNetworkValidator'
 import { STATUS_LABEL, TransferTracker, nextStep, statusOf, type BridgeTransfer, type StorageLike } from '../src/services/cctp/cctpTransactionTracker'
@@ -342,7 +342,7 @@ function fakeEnv(opts: { nonceUsed?: boolean; receiptStatus?: 'success' | 'rever
   return { env, calls }
 }
 function quote(approvalNeeded: boolean): TransferQuote {
-  return { request: { source: base, destination: arc, amount: AMOUNT, recipient: ME, speed: 'standard' }, maxFee: 0n, minFinalityThreshold: 2000, feeBps: 0, feeVerified: true, protocolFeeEstimate: 0n, estimatedReceive: AMOUNT, balance: 100_000_000n, allowance: approvalNeeded ? 0n : AMOUNT, approvalNeeded, burnLimit: null, verdict: { ok: true, reasons: [] } }
+  return { request: { source: base, destination: arc, amount: AMOUNT, recipient: ME, speed: 'standard' }, maxFee: 0n, minFinalityThreshold: 2000, feeBps: 0, feeVerified: true, protocolFeeEstimate: 0n, forwardFee: null, estimatedReceive: AMOUNT, balance: 100_000_000n, allowance: approvalNeeded ? 0n : AMOUNT, approvalNeeded, burnLimit: null, verdict: { ok: true, reasons: [] } }
 }
 const attestedFacts = (): Partial<BridgeTransfer> => ({ approvalConfirmed: true, burnTx: TX, burnConfirmed: true, message: buildMessage(), attestedMessage: buildMessage({ nonce: NONCE, executed: 2000, expiration: 0n }), attestation: SIG, eventNonce: NONCE, messageHash: NONCE })
 
@@ -436,18 +436,18 @@ await test('Circle nonce lookup: returns the message and its source transaction,
 })
 
 /** A source chain that knows one burn transaction. Anything else is "not found", or an RPC failure when asked to fail. */
-function trackingEnv(opts: { rpcDown?: boolean; wallet?: Address } = {}): { env: BridgeEnv; lookups: Hash[] } {
+function trackingEnv(opts: { rpcDown?: boolean; wallet?: Address; hideUntilCall?: number } = {}): { env: BridgeEnv; lookups: Hash[] } {
   const lookups: Hash[] = []
   const burnReceipt = receiptWith(burnLogs(buildMessage()))
   const client = {
     getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
       lookups.push(hash)
       if (opts.rpcDown) throw new Error('HTTP request failed: 503')
-      if (hash.toLowerCase() === TX.toLowerCase()) return burnReceipt
+      if (hash.toLowerCase() === TX.toLowerCase() && (opts.hideUntilCall === undefined || lookups.length > opts.hideUntilCall)) return burnReceipt
       throw Object.assign(new Error('Transaction receipt not found.'), { name: 'TransactionReceiptNotFoundError' })
     },
   } as unknown as PublicClient
-  const env: BridgeEnv = { environment: 'mainnet', tracker: new TransferTracker(null), clientFor: () => client, signer: { address: opts.wallet ?? ME, walletFor: async () => ({}) as WalletClient } }
+  const env: BridgeEnv = { environment: 'mainnet', tracker: new TransferTracker(null), clientFor: () => client, signer: { address: opts.wallet ?? ME, walletFor: async () => ({}) as WalletClient }, pollMs: 1 }
   return { env, lookups }
 }
 const MISSING = ('0x' + 'ee'.repeat(32)) as Hash
@@ -497,6 +497,24 @@ await test('tracking: an unknown hash is a clear "not found" that explains the m
     )
   })
   assert.equal(env.tracker.forAccount(ME, 'mainnet').length, 0)
+})
+
+await test('tracking: when Circle knows the transaction but the RPC nodes cannot return it, it is retried, then reported honestly, never as "nothing found"', async () => {
+  // The node returns the receipt on a later try: the transfer is verified and tracked.
+  const late = trackingEnv({ hideUntilCall: 2 })
+  const found = await withFetch(async () => json({ messages: [completeEntry(buildMessage())] }), () => trackByIdentifier(late.env, { source: base, input: TX }))
+  assert.equal(found.how, 'transaction')
+  assert.equal(found.transfer.burnConfirmed, true)
+  assert.ok(late.lookups.length >= 3)
+  // The node never returns it: a clear explanation, nothing saved, nothing invented.
+  const never = trackingEnv({ hideUntilCall: 1_000 })
+  await withFetch(async () => json({ messages: [completeEntry(buildMessage())] }), async () => {
+    await assert.rejects(
+      () => trackByIdentifier(never.env, { source: base, input: TX }),
+      (error: unknown) => error instanceof TrackError && error.kind === 'network' && /Circle.s service knows a transfer/.test(error.message) && /Nothing was saved/.test(error.message) && !/Nothing was found/.test(error.message),
+    )
+  })
+  assert.equal(never.env.tracker.forAccount(ME, 'mainnet').length, 0)
 })
 
 await test('tracking: an RPC or Circle outage is reported as such, never as "not found"', async () => {
@@ -602,6 +620,218 @@ await test('driver: auto-resume stops before the wallet but still verifies an al
   const result = await advanceTransfer({ ...env, stopBefore: 'mint' }, 't_1')
   assert.equal(result.mintConfirmed, true)
   assert.equal(statusOf(result), 'completed')
+})
+
+/* ---- Circle Forwarding Service ---- */
+
+const withHook = (message: Hex, hook: Hex): Hex => concat([message, hook])
+const feeBody = (forwardFee = { low: 17_875, med: 18_625, high: 19_375 }) => [
+  { finalityThreshold: 1000, minimumFee: 0.325, forwardFee },
+  { finalityThreshold: 2000, minimumFee: 0, forwardFee },
+]
+
+await test('forwarding: the hook data is exactly the documented 32 bytes (cctp-forward, version 0, no extra data)', () => {
+  assert.equal(FORWARDING_HOOK_DATA, '0x636374702d666f72776172640000000000000000000000000000000000000000')
+  assert.equal((FORWARDING_HOOK_DATA.length - 2) / 2, 32)
+  assert.equal(Buffer.from(FORWARDING_HOOK_DATA.slice(2, 26), 'hex').toString('utf8'), 'cctp-forward')
+})
+
+await test('forwarding: a burn is accepted only with exactly the hook the user asked for, and nobody may be restricted as the minter', () => {
+  const forwarded = withHook(buildMessage(), FORWARDING_HOOK_DATA)
+  assertBurnMessage(forwarded, { ...EXPECT, hookData: FORWARDING_HOOK_DATA })
+  assertBurnMessage(buildMessage(), { ...EXPECT, hookData: '0x' })
+  assert.throws(() => assertBurnMessage(buildMessage(), { ...EXPECT, hookData: FORWARDING_HOOK_DATA }), /hook data/)
+  assert.throws(() => assertBurnMessage(forwarded, { ...EXPECT, hookData: '0x' }), /hook data/)
+  assert.throws(() => assertBurnMessage(withHook(buildMessage(), ('0x' + '11'.repeat(32)) as Hex), { ...EXPECT, hookData: FORWARDING_HOOK_DATA }), /hook data/)
+  // destinationCaller sits at bytes 108..140 of the message header: a restricted caller would stop Circle from minting.
+  const restricted = (('0x' + buildMessage().slice(2, 2 + 108 * 2) + '00'.repeat(31) + '01' + buildMessage().slice(2 + 140 * 2)) as Hex)
+  assert.throws(() => assertBurnMessage(withHook(restricted, FORWARDING_HOOK_DATA), { ...EXPECT, hookData: FORWARDING_HOOK_DATA }), /destination caller/)
+  // The attested copy must keep the hook byte for byte.
+  assertSameBurn(forwarded, withHook(buildMessage({ nonce: NONCE, executed: 2000 }), FORWARDING_HOOK_DATA))
+  assert.throws(() => assertSameBurn(forwarded, buildMessage({ nonce: NONCE, executed: 2000 })), /differs from the burn/)
+})
+
+await test('forwarding fees: the quote is read with forward=true, parsed strictly, and maxFee covers both fees', async () => {
+  const urls: string[] = []
+  const tiers = await withFetch(async (url) => { urls.push(url); return json(feeBody()) }, () => getFeeTiers('mainnet', 6, 26, undefined, true))
+  assert.ok(urls[0].endsWith('/v2/burn/USDC/fees/6/26?forward=true'))
+  assert.equal(forwardFeeFor(tiers, 'standard'), 18_625n)
+  assert.equal(forwardFeeFor(tiers, 'fast'), 18_625n)
+  assert.equal(maxFeeForForwarding(10_000_000n, tiers, 'standard'), 18_625n) // standard protocol fee is 0
+  const fast = maxFeeFor(10_000_000n, tiers, 'fast') + 18_625n
+  assert.equal(maxFeeForForwarding(10_000_000n, tiers, 'fast'), fast)
+  assert.ok(fast > 18_625n + protocolFeeFor(10_000_000n, 0.325)) // includes the 20% buffer on the protocol fee
+  // Without forward=true the response carries no forwarding fee, and asking for one is an error, never a guess.
+  const plain = await withFetch(async () => json([{ finalityThreshold: 2000, minimumFee: 0 }]), () => getFeeTiers('mainnet', 6, 26))
+  assert.throws(() => maxFeeForForwarding(1_000_000n, plain, 'standard'), /did not quote a Forwarding Service fee/)
+  await assert.rejects(withFetch(async () => json([{ finalityThreshold: 2000, minimumFee: 0 }]), () => getFeeTiers('mainnet', 6, 26, undefined, true)), /Forwarding Service fee/)
+  await assert.rejects(withFetch(async () => json([{ finalityThreshold: 2000, minimumFee: 0, forwardFee: { low: -1, med: 1, high: 2 } }]), () => getFeeTiers('mainnet', 6, 26, undefined, true)), /Forwarding Service fee/)
+})
+
+await test('forwarding: Circle’s forward state and mint hash are read from the message, and a bad hash is dropped', () => {
+  const parsed = parseIrisMessage({ ...completeEntry(buildMessage()), forwardState: 'COMPLETE', forwardTxHash: TX, destinationMintTxHash: TX })
+  assert.equal(parsed.forwardState, 'COMPLETE')
+  assert.equal(parsed.forwardTxHash, TX)
+  assert.equal(parseIrisMessage({ ...completeEntry(buildMessage()), forwardTxHash: '0x12' }).forwardTxHash, undefined)
+  assert.equal(parseIrisMessage({ attestation: 'PENDING', message: '0x', eventNonce: '1', cctpVersion: 2, status: 'pending_confirmations', forwardState: 'PENDING' }).forwardState, 'PENDING')
+})
+
+await test('forwarding: every network lists the Forwarding Service as a destination (from Circle’s table), as a real boolean', () => {
+  for (const network of [...MAINNET_NETWORKS, ...TESTNET_NETWORKS]) assert.equal(typeof network.forwardingDestination, 'boolean', network.id)
+  assert.equal(arc.forwardingDestination, true)
+})
+
+await test('forwarding: the burn uses depositForBurnWithHook with the hook and a maxFee that covers the forwarding fee; a plain transfer is unchanged', async () => {
+  for (const forward of [true, false]) {
+    const writes: Array<{ functionName: string; args: readonly unknown[] }> = []
+    const { env } = fakeEnv({ allowance: 100_000_000n })
+    const wallet = { account: { address: ME }, writeContract: async (params: { functionName: string; args: readonly unknown[] }) => { writes.push(params); return TX } } as unknown as WalletClient
+    env.signer = { address: ME, walletFor: async () => wallet }
+    env.tracker.upsert(record({ approvalConfirmed: true, ...(forward ? { forward: true, forwardFee: '18625', maxFee: '18625' } : {}) }))
+    await burnStep(env, 't_1')
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].functionName, forward ? 'depositForBurnWithHook' : 'depositForBurn')
+    assert.equal(writes[0].args.length, forward ? 8 : 7)
+    if (forward) {
+      assert.equal(writes[0].args[7], FORWARDING_HOOK_DATA)
+      assert.equal(writes[0].args[5], 18_625n)
+      assert.equal(writes[0].args[4], addressToBytes32(zeroAddress)) // anyone (Circle) may mint
+    }
+  }
+})
+
+await test('forwarding: after the attestation the next step is Circle’s mint (no wallet); if Circle reports a failure the user can mint by hand', () => {
+  const waiting = record({ ...attestedFacts(), forward: true })
+  assert.equal(nextStep(waiting), 'forward')
+  assert.equal(statusOf(waiting), 'destination-pending')
+  assert.equal(nextStep(record({ ...attestedFacts(), forward: true, forwardFailed: true })), 'mint')
+  assert.equal(nextStep(record(attestedFacts())), 'mint')
+  assert.equal(statusOf(record({ ...attestedFacts(), forward: true, mintConfirmed: true, forwarded: true })), 'completed')
+})
+
+function forwardEnv(opts: { used?: boolean; receipt?: TransactionReceipt | 'missing'; iris: unknown }): { env: BridgeEnv; reads: string[]; writes: string[] } {
+  const reads: string[] = []
+  const writes: string[] = []
+  let balanceCalls = 0
+  const client = {
+    readContract: async ({ functionName }: { functionName: string }) => {
+      reads.push(functionName)
+      if (functionName === 'usedNonces') return opts.used ? 1n : 0n
+      if (functionName === 'balanceOf') { balanceCalls += 1; return balanceCalls % 2 === 1 ? 5_000_000n : 5_000_000n + (AMOUNT - 40n) }
+      throw new Error(`unexpected read ${functionName}`)
+    },
+    getTransactionReceipt: async () => { if (!opts.receipt || opts.receipt === 'missing') throw new Error('not found'); return opts.receipt },
+  } as unknown as PublicClient
+  const wallet = { account: { address: ME }, writeContract: async ({ functionName }: { functionName: string }) => { writes.push(functionName); return TX } } as unknown as WalletClient
+  const env: BridgeEnv = { environment: 'mainnet', tracker: new TransferTracker(null), clientFor: () => client, signer: { address: ME, walletFor: async () => wallet }, forwardTimeoutMs: 30, pollMs: 1, forwardGraceMs: 0 }
+  return { env, reads, writes }
+}
+const irisFor = (extra: Record<string, unknown>) => json({ messages: [{ ...completeEntry(buildMessage({ nonce: NONCE, executed: 2000 })), ...extra }] })
+
+await test('forwarding: a transfer completes only when Circle’s mint is proven by the destination receipt, and no wallet is ever asked', async () => {
+  const { env, writes } = forwardEnv({ used: true, receipt: mintReceipt(), iris: null })
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  const done = await withFetch(async () => irisFor({ forwardState: 'COMPLETE', forwardTxHash: HINT, destinationMintTxHash: HINT }), () => advanceTransfer(env, 't_1'))
+  assert.equal(done.mintConfirmed, true)
+  assert.equal(done.forwarded, true)
+  assert.equal(done.mintTx, HINT)
+  assert.equal(done.received, (AMOUNT - 40n).toString())
+  assert.equal(done.feeCollected, '40')
+  assert.equal(done.balanceCheck, 'verified')
+  assert.equal(statusOf(done), 'completed')
+  assert.deepEqual(writes, [])
+})
+
+await test('forwarding: a reported mint that the receipt does not prove (wrong nonce, recipient or amount, or unreadable) is never trusted', async () => {
+  for (const receipt of [mintReceipt({ nonce: keccak256('0x55') }), mintReceipt({ recipient: OTHER }), mintReceipt({ net: AMOUNT }), 'missing' as const]) {
+    const { env } = forwardEnv({ used: true, receipt, iris: null })
+    env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+    const result = await withFetch(async () => irisFor({ forwardState: 'COMPLETE', forwardTxHash: HINT }), () => forwardStep(env, 't_1'))
+    assert.equal(result.mintConfirmed, false)
+    assert.equal(result.mintTx, undefined)
+    assert.equal(result.executedElsewhere, true)
+  }
+})
+
+await test('forwarding: when the chain shows the mint before Circle reports its hash, the step waits briefly for the hash and then verifies it', async () => {
+  const { env } = forwardEnv({ used: true, receipt: mintReceipt(), iris: null })
+  env.forwardGraceMs = 5_000
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  let calls = 0
+  const done = await withFetch(async () => (calls++ < 2 ? irisFor({ forwardState: 'PENDING' }) : irisFor({ forwardState: 'COMPLETE', forwardTxHash: HINT })), () => forwardStep(env, 't_1'))
+  assert.ok(calls >= 3)
+  assert.equal(done.mintConfirmed, true)
+  assert.equal(done.forwarded, true)
+  assert.equal(done.mintTx, HINT)
+})
+
+await test('forwarding: while Circle has not minted yet the transfer keeps waiting, then hands the mint to the user without opening a wallet prompt', async () => {
+  const { env, writes } = forwardEnv({ used: false, iris: null })
+  env.forwardTimeoutMs = 60_000
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  const progress: string[] = []
+  // advanceTransfer (not just the forward step): after the wait runs out it must stop, not carry on into a wallet prompt.
+  const waiting = await withFetch(async () => irisFor({ forwardState: 'PENDING' }), () => advanceTransfer({ ...env, forwardTimeoutMs: 20, onProgress: (note) => progress.push(note) }, 't_1'))
+  assert.ok(progress.some((note) => /Circle is minting on Arc/.test(note)))
+  assert.deepEqual(writes, [])
+  assert.ok(waiting.forwardWaitStart)
+  // Not minted by Circle within the wait: the user may mint by hand, and the driver stops instead of prompting.
+  assert.equal(waiting.forwardFailed, true)
+  assert.equal(waiting.mintConfirmed, false)
+  assert.equal(nextStep(waiting), 'mint')
+  assert.match(waiting.note ?? '', /Circle has not minted this transfer/)
+  assert.match(waiting.note ?? '', /will not mint twice/)
+})
+
+await test('forwarding: the wait is counted from its first start and survives a refresh (a saved start time is not reset)', async () => {
+  const { env } = forwardEnv({ used: false, iris: null })
+  env.forwardTimeoutMs = 60_000
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true, forwardWaitStart: Date.now() - 61_000 }))
+  const result = await withFetch(async () => irisFor({ forwardState: 'PENDING' }), () => forwardStep(env, 't_1'))
+  assert.equal(result.forwardFailed, true)
+  // A fresh wait with time left keeps waiting instead.
+  const fresh = forwardEnv({ used: false, iris: null })
+  fresh.env.forwardTimeoutMs = 60_000
+  fresh.env.tracker.upsert(record({ ...attestedFacts(), id: 't_fresh', forward: true, forwardWaitStart: Date.now() - 1_000 }))
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 60)
+  const waiting = await withFetch(async () => irisFor({ forwardState: 'PENDING' }), () => forwardStep({ ...fresh.env, signal: controller.signal }, 't_fresh'))
+  assert.equal(waiting.forwardFailed, undefined)
+  assert.equal(nextStep(waiting), 'forward')
+})
+
+await test('forwarding: if Circle mints just as the wait runs out, the transfer completes instead of asking the user to mint', async () => {
+  const { env, writes } = forwardEnv({ used: true, receipt: mintReceipt(), iris: null })
+  env.forwardTimeoutMs = 60_000
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true, forwardWaitStart: Date.now() - 61_000 }))
+  const done = await withFetch(async () => irisFor({ forwardState: 'COMPLETE', forwardTxHash: HINT }), () => forwardStep(env, 't_1'))
+  assert.equal(done.mintConfirmed, true)
+  assert.equal(done.forwardFailed, undefined)
+  assert.deepEqual(writes, [])
+})
+
+await test('forwarding: a failure reported by Circle is surfaced, the attestation stays valid, and the user may mint by hand', async () => {
+  const { env } = forwardEnv({ used: false, iris: null })
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  const result = await withFetch(async () => irisFor({ forwardState: 'FAILED' }), () => forwardStep(env, 't_1'))
+  assert.equal(result.forwardFailed, true)
+  assert.equal(result.mintConfirmed, false)
+  assert.equal(nextStep(result), 'mint')
+  assert.match(result.note ?? '', /complete the mint yourself/)
+})
+
+await test('forwarding: Circle being unreachable never completes a transfer; the chain decides, and the user can mint after the wait', async () => {
+  const { env } = forwardEnv({ used: false, iris: null })
+  env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  const result = await withFetch(async () => { throw new Error('offline') }, () => forwardStep(env, 't_1'))
+  assert.equal(result.mintConfirmed, false)
+  assert.equal(result.executedElsewhere, undefined)
+  assert.equal(nextStep(result), 'mint') // the nonce is still unused onchain, so a manual mint is safe
+  const minted = forwardEnv({ used: true, receipt: mintReceipt(), iris: null })
+  minted.env.tracker.upsert(record({ ...attestedFacts(), forward: true }))
+  const viaChain = await withFetch(async () => { throw new Error('offline') }, () => forwardStep(minted.env, 't_1'))
+  assert.equal(viaChain.executedElsewhere, true) // used onchain but no hash from Circle to verify: never claimed as a verified mint
+  assert.equal(viaChain.mintConfirmed, false)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

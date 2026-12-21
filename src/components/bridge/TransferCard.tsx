@@ -22,10 +22,11 @@ const TONE: Record<TransferStatus, { color: string; bg: string }> = {
 export function TransferBadge({ transfer, active }: { transfer: BridgeTransfer; active: boolean }) {
   const status = statusOf(transfer, active ? nextStep(transfer) : undefined)
   const tone = TONE[status]
+  const label = transfer.forward && status === 'destination-pending' ? 'Circle Minting on Destination' : STATUS_LABEL[status]
   return (
     <span className="badge" style={{ color: tone.color, background: tone.bg }}>
       {active && status !== 'completed' && status !== 'failed' ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : null}
-      {STATUS_LABEL[status]}
+      {label}
     </span>
   )
 }
@@ -42,7 +43,7 @@ export function stepsOf(transfer: BridgeTransfer, active: boolean): Array<{ labe
     { label: transfer.approvalNeeded ? 'Approve USDC' : 'Approval not needed', state: transfer.approvalNeeded ? mark(approveDone, step === 'approve') : 'skipped', hash: transfer.approvalTx },
     { label: 'Burn USDC on source', state: mark(transfer.burnConfirmed, step === 'burn' || step === 'await-burn'), hash: transfer.burnTx },
     { label: 'Circle attestation', state: mark(Boolean(transfer.attestation), step === 'attest') },
-    { label: 'Mint USDC on destination', state: mark(transfer.mintConfirmed || Boolean(transfer.executedElsewhere), step === 'mint'), hash: transfer.mintTx },
+    { label: transfer.forward && !transfer.forwardFailed ? 'Circle mints on destination' : 'Mint USDC on destination', state: mark(transfer.mintConfirmed || Boolean(transfer.executedElsewhere), step === 'mint' || step === 'forward'), hash: transfer.mintTx },
   ]
 }
 
@@ -113,7 +114,15 @@ export function stageFacts(transfer: BridgeTransfer): { approval: StageFact; bur
     : transfer.burnConfirmed
       ? { label: 'Circle attestation', value: 'Waiting for Circle', tone: 'wait' }
       : { label: 'Circle attestation', value: 'Not started', tone: 'neutral' }
-  const mint: StageFact = transfer.mintConfirmed
+  const forwarding = transfer.forward === true && !transfer.forwardFailed
+  const mintLabel = forwarding ? 'Circle mints on destination' : 'Mint USDC on destination'
+  const mint: StageFact = forwarding && transfer.mintConfirmed
+    ? { label: mintLabel, value: 'Confirmed (minted by Circle)', tone: 'good' }
+    : forwarding && !transfer.executedElsewhere && transfer.attestation
+      ? { label: mintLabel, value: 'Circle is minting', tone: 'wait' }
+      : forwarding && !transfer.executedElsewhere
+        ? { label: mintLabel, value: 'Not minted yet', tone: 'neutral' }
+    : transfer.mintConfirmed
     ? { label: 'Mint USDC on destination', value: 'Confirmed', tone: 'good' }
     : transfer.executedElsewhere
       ? { label: 'Mint USDC on destination', value: 'Executed (message already used)', tone: 'good' }
@@ -228,6 +237,11 @@ export function TransferCard({ transfer, active, disabled, onResume, defaultExpa
       {transfer.recovery && (
         <p role="status" className="mt-3 rounded-xl p-3 text-xs" style={{ background: 'color-mix(in srgb, var(--warning) 12%, transparent)', color: 'var(--warning)' }}>
           {transfer.recovery.reason}
+        </p>
+      )}
+      {transfer.forwardFailed && !transfer.mintConfirmed && !transfer.executedElsewhere && transfer.note && (
+        <p role="status" className="mt-3 rounded-xl p-3 text-xs" style={{ background: 'color-mix(in srgb, var(--warning) 12%, transparent)', color: 'var(--warning)' }}>
+          {transfer.note}
         </p>
       )}
       {transfer.failure && !transfer.recovery && (

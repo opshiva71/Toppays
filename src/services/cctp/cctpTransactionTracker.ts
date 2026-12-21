@@ -35,7 +35,7 @@ export const STATUS_LABEL: Record<TransferStatus, string> = {
   'recovery-required': 'Recovery Required',
 }
 
-export type Step = 'approve' | 'burn' | 'await-burn' | 'attest' | 'mint' | 'done'
+export type Step = 'approve' | 'burn' | 'await-burn' | 'attest' | 'forward' | 'mint' | 'done'
 
 export interface BridgeTransfer {
   v: 1
@@ -89,12 +89,23 @@ export interface BridgeTransfer {
   recovery?: { reason: string; at: number }
   /** A plain-language note about something worth knowing (for example the mint was executed by another address). */
   note?: string
+
+  /** Circle Forwarding Service: Circle mints on the destination, so the user needs no gas there. */
+  forward?: boolean
+  /** Circle's quoted Forwarding Service fee at the time of the quote (USDC base units). Part of maxFee. */
+  forwardFee?: string
+  /** When the app first began waiting for Circle's forwarded mint (saved, so a refresh does not restart the wait). */
+  forwardWaitStart?: number
+  /** Set when the Forwarding Service reported a failure or did not mint in time: the attestation is still valid, so the user can mint by hand. */
+  forwardFailed?: boolean
+  /** True once a forwarded mint was verified against its destination receipt. */
+  forwarded?: boolean
 }
 
 /** The next step still to do, from the facts alone. */
 export function nextStep(transfer: BridgeTransfer): Step {
   if (transfer.mintConfirmed || transfer.executedElsewhere) return 'done'
-  if (transfer.attestation && transfer.attestedMessage) return 'mint'
+  if (transfer.attestation && transfer.attestedMessage) return transfer.forward && !transfer.forwardFailed ? 'forward' : 'mint'
   if (transfer.burnConfirmed && transfer.message) return 'attest'
   if (transfer.burnTx) return 'await-burn'
   if (!transfer.approvalNeeded || transfer.approvalConfirmed) return 'burn'
@@ -116,6 +127,8 @@ export function statusOf(transfer: BridgeTransfer, activeStep?: Step): TransferS
       return 'source-pending'
     case 'attest':
       return activeStep === 'attest' ? 'awaiting-attestation' : 'source-confirmed'
+    case 'forward':
+      return 'destination-pending'
     case 'mint':
       return transfer.mintTx ? 'destination-pending' : 'attestation-complete'
     default:

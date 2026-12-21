@@ -41,6 +41,7 @@ export function useCctpBridge() {
   const [destinationId, setDestinationId] = useState('arc')
   const [amountText, setAmountText] = useState('')
   const [speed, setSpeed] = useState<Speed>('standard')
+  const [forwardChoice, setForward] = useState(false)
   const [customRecipient, setCustomRecipient] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [note, setNote] = useState('')
@@ -54,6 +55,8 @@ export function useCctpBridge() {
 
   const source = findNetwork('mainnet', sourceId) as CctpNetwork
   const destination = findNetwork('mainnet', destinationId) as CctpNetwork
+  // Circle completes the transfer only when the user chose it and Circle lists this destination for the Forwarding Service.
+  const forward = forwardChoice && destination.forwardingDestination
   const amount = parseUsdc(amountText)
   const owner = address
 
@@ -98,11 +101,11 @@ export function useCctpBridge() {
   const destinationGas = useQuery({ queryKey: ['cctp-gas', destination.id, owner], enabled: Boolean(owner), queryFn: () => readNativeBalance(destination, owner as Address), refetchInterval: 20_000 })
 
   const recipientAddress = recipientCheck.ok ? recipientCheck.address : null
-  const quoteKey = ['cctp-quote', source.id, destination.id, amount?.toString() ?? '', speed, recipientAddress, owner]
+  const quoteKey = ['cctp-quote', source.id, destination.id, amount?.toString() ?? '', speed, forward, recipientAddress, owner]
   const quote = useQuery({
     queryKey: quoteKey,
     enabled: Boolean(env && owner && amount && amount > 0n && recipientAddress && source.id !== destination.id),
-    queryFn: () => quoteTransfer(env as BridgeEnv, { source, destination, amount: amount as bigint, recipient: recipientAddress as Address, speed }),
+    queryFn: () => quoteTransfer(env as BridgeEnv, { source, destination, amount: amount as bigint, recipient: recipientAddress as Address, speed, forward }),
     refetchInterval: 30_000,
     staleTime: 15_000,
     retry: 1,
@@ -116,6 +119,7 @@ export function useCctpBridge() {
     quote.data.request.destination.id === destination.id &&
     quote.data.request.amount === amount &&
     quote.data.request.speed === speed &&
+    (quote.data.request.forward === true) === forward &&
     quote.data.request.recipient === recipientAddress
       ? quote.data
       : undefined
@@ -126,7 +130,7 @@ export function useCctpBridge() {
     queryFn: () =>
       estimateSourceFee({
         source, destination, owner: owner as Address, recipient: recipientAddress as Address, amount: amount as bigint,
-        approvalNeeded: Boolean(matchedQuote?.approvalNeeded), maxFee: matchedQuote?.maxFee ?? 0n, minFinalityThreshold: matchedQuote?.minFinalityThreshold ?? 2000,
+        approvalNeeded: Boolean(matchedQuote?.approvalNeeded), maxFee: matchedQuote?.maxFee ?? 0n, minFinalityThreshold: matchedQuote?.minFinalityThreshold ?? 2000, forward,
       }),
     staleTime: 20_000,
   })
@@ -197,7 +201,7 @@ export function useCctpBridge() {
         const { transfer, how } = await trackByIdentifier(env, { source: network, input })
         setTracked({ id: transfer.id, how })
         const step = nextStep(transfer)
-        if (!transfer.failure && !isRunning(transfer.id) && (step === 'await-burn' || step === 'attest' || step === 'mint')) void run(transfer.id, { stopBeforeMint: true })
+        if (!transfer.failure && !isRunning(transfer.id) && (step === 'await-burn' || step === 'attest' || step === 'forward' || step === 'mint')) void run(transfer.id, { stopBeforeMint: true })
       } catch (caught) {
         setTrackError(caught instanceof Error ? caught.message : 'Could not track that transfer.')
       } finally {
@@ -220,7 +224,7 @@ export function useCctpBridge() {
       for (const item of mine) {
         if (autoStarted.current.has(item.id) || item.failure || item.recovery) continue
         const step = nextStep(item)
-        if (step === 'await-burn' || step === 'attest') {
+        if (step === 'await-burn' || step === 'attest' || step === 'forward') {
           autoStarted.current.add(item.id)
           void run(item.id, { stopBeforeMint: true })
         }
@@ -258,7 +262,7 @@ export function useCctpBridge() {
     networks: MAINNET_NETWORKS,
     source, destination, sourceId, destinationId, selectSource, selectDestination, swapNetworks,
     amountText, setAmountText: (value: string) => setAmountText(sanitizeUsdcInput(value)), amount,
-    speed, setSpeed, customRecipient, setCustomRecipient, recipientCheck, customRecipientAddress,
+    speed, setSpeed, forward, forwardChoice, setForward, customRecipient, setCustomRecipient, recipientCheck, customRecipientAddress,
     sourceValidation: sourceValidation.data, destinationValidation: destinationValidation.data,
     validating: sourceValidation.isLoading || destinationValidation.isLoading,
     balance: balance.data, balanceLoading: balance.isLoading, balanceError: balance.isError,

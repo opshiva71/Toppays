@@ -26,6 +26,9 @@ export interface IrisMessage {
   delayReason: string | null
   /** Circle's own report of the destination mint transaction. Only a hint: it is verified against the destination receipt before use. */
   destinationMintTxHash?: Hex
+  /** Forwarding Service only: Circle's own state of the forwarded mint ('PENDING', 'COMPLETE', ...) and its mint transaction. Hints, verified against the destination receipt. */
+  forwardState?: string
+  forwardTxHash?: Hex
 }
 
 const HEX = /^0x[0-9a-fA-F]*$/
@@ -41,7 +44,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Strict parse of one message from the API. Anything unexpected is an error, never silently accepted. */
 export function parseIrisMessage(raw: unknown): IrisMessage {
   if (!isRecord(raw)) throw new AttestationError('invalid-response', 'Circle returned an unexpected response.')
-  const { attestation, message, eventNonce, cctpVersion, status, delayReason, destinationMintTxHash } = raw
+  const { attestation, message, eventNonce, cctpVersion, status, delayReason, destinationMintTxHash, forwardState, forwardTxHash } = raw
   if (typeof status !== 'string') throw new AttestationError('invalid-response', 'Circle returned no status.')
   const version = typeof cctpVersion === 'number' ? cctpVersion : Number(cctpVersion)
   if (version !== 2) throw new AttestationError('invalid-response', 'Circle returned a message that is not CCTP V2.')
@@ -50,7 +53,7 @@ export function parseIrisMessage(raw: unknown): IrisMessage {
   }
   if (attestation === 'PENDING') {
     // Nothing to trust yet: the message and nonce fields of a pending entry are placeholders and are ignored.
-    return { attestation: 'PENDING', message: '0x', eventNonce: '0x', cctpVersion: version, status, delayReason: typeof delayReason === 'string' ? delayReason : null }
+    return { attestation: 'PENDING', message: '0x', eventNonce: '0x', cctpVersion: version, status, delayReason: typeof delayReason === 'string' ? delayReason : null, forwardState: typeof forwardState === 'string' ? forwardState : undefined }
   }
   // A complete entry must be fully well formed.
   if (typeof message !== 'string' || !HEX.test(message) || message.length < 4) throw new AttestationError('invalid-response', 'Circle returned an invalid message.')
@@ -63,6 +66,8 @@ export function parseIrisMessage(raw: unknown): IrisMessage {
     status,
     delayReason: typeof delayReason === 'string' ? delayReason : null,
     destinationMintTxHash: typeof destinationMintTxHash === 'string' && TX_HASH.test(destinationMintTxHash) ? (destinationMintTxHash as Hex) : undefined,
+    forwardState: typeof forwardState === 'string' ? forwardState : undefined,
+    forwardTxHash: typeof forwardTxHash === 'string' && TX_HASH.test(forwardTxHash) ? (forwardTxHash as Hex) : undefined,
   }
 }
 
@@ -198,10 +203,12 @@ export interface FeeTier {
   finalityThreshold: number
   /** Basis points of the transferred amount. */
   minimumFee: number
+  /** Forwarding Service fee in USDC base units (low, med, high), present only when quoted with `forward=true`. It follows destination gas prices. */
+  forwardFee?: { low: bigint; med: bigint; high: bigint }
 }
 
-export async function getFeeTiers(environment: CctpEnvironment, sourceDomain: number, destinationDomain: number, signal?: AbortSignal): Promise<FeeTier[]> {
-  const response = await irisFetch(`${IRIS_API[environment]}/v2/burn/USDC/fees/${sourceDomain}/${destinationDomain}`, { method: 'GET' }, signal)
+export async function getFeeTiers(environment: CctpEnvironment, sourceDomain: number, destinationDomain: number, signal?: AbortSignal, forward = false): Promise<FeeTier[]> {
+  const response = await irisFetch(`${IRIS_API[environment]}/v2/burn/USDC/fees/${sourceDomain}/${destinationDomain}${forward ? '?forward=true' : ''}`, { method: 'GET' }, signal)
   if (!response.ok) throw new AttestationError('invalid-response', `Circle's fee service answered HTTP ${response.status}.`)
   const body: unknown = await response.json()
   if (!Array.isArray(body)) throw new AttestationError('invalid-response', 'Circle returned an unexpected fee response.')
@@ -210,7 +217,17 @@ export async function getFeeTiers(environment: CctpEnvironment, sourceDomain: nu
     if (!isRecord(item) || typeof item.finalityThreshold !== 'number' || typeof item.minimumFee !== 'number' || item.minimumFee < 0) {
       throw new AttestationError('invalid-response', 'Circle returned an unexpected fee response.')
     }
-    tiers.push({ finalityThreshold: item.finalityThreshold, minimumFee: item.minimumFee })
+    let forwardFee: FeeTier['forwardFee']
+    if (forward) {
+      const quoted = item.forwardFee
+      const whole = (value: unknown): bigint | null => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? BigInt(value) : null)
+      const low = isRecord(quoted) ? whole(quoted.low) : null
+      const med = isRecord(quoted) ? whole(quoted.med) : null
+      const high = isRecord(quoted) ? whole(quoted.high) : null
+      if (low === null || med === null || high === null) throw new AttestationError('invalid-response', 'Circle returned an unexpected Forwarding Service fee.')
+      forwardFee = { low, med, high }
+    }
+    tiers.push({ finalityThreshold: item.finalityThreshold, minimumFee: item.minimumFee, forwardFee })
   }
   return tiers
 }
@@ -239,6 +256,23 @@ export function maxFeeFor(amount: bigint, tiers: FeeTier[], speed: 'standard' | 
   }
   const protocolFee = protocolFeeFor(amount, bps)
   return (protocolFee * 120n + 99n) / 100n
+}
+
+/** The Forwarding Service fee Circle quotes for a speed: the `med` level its docs recommend, in USDC base units. Null when Circle did not quote it. */
+export function forwardFeeFor(tiers: FeeTier[], speed: 'standard' | 'fast'): bigint | null {
+  const threshold = speed === 'fast' ? FINALITY.fast : FINALITY.standard
+  return tiers.find((candidate) => candidate.finalityThreshold === threshold)?.forwardFee?.med ?? null
+}
+
+/**
+ * maxFee for a forwarded burn: the buffered protocol fee for the speed (as in `maxFeeFor`) plus Circle's quoted
+ * Forwarding Service fee. It must cover both, or Circle runs the transfer as Standard with forwarding. A missing
+ * forwarding quote is an error, never a guess.
+ */
+export function maxFeeForForwarding(amount: bigint, tiers: FeeTier[], speed: 'standard' | 'fast'): bigint {
+  const forward = forwardFeeFor(tiers, speed)
+  if (forward === null) throw new AttestationError('invalid-response', 'Circle did not quote a Forwarding Service fee for this route.')
+  return maxFeeFor(amount, tiers, speed) + forward
 }
 
 export async function getFastAllowance(environment: CctpEnvironment, signal?: AbortSignal): Promise<number> {

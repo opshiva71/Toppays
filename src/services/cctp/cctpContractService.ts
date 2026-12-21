@@ -15,11 +15,19 @@ import type { CctpNetwork } from './cctpConfig'
 
 export const TOKEN_MESSENGER_V2_ABI = parseAbi([
   'function depositForBurn(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold)',
+  'function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)',
   'function localMessageTransmitter() view returns (address)',
   'function localMinter() view returns (address)',
   'event DepositForBurn(address indexed burnToken, uint256 amount, address indexed depositor, bytes32 mintRecipient, uint32 destinationDomain, bytes32 destinationTokenMessenger, bytes32 destinationCaller, uint256 maxFee, uint32 indexed minFinalityThreshold, bytes hookData)',
   'event MintAndWithdraw(address indexed mintRecipient, uint256 amount, address indexed mintToken, uint256 feeCollected)',
 ])
+
+/**
+ * Circle Forwarding Service hook data: the reserved magic bytes `cctp-forward`, hook version 0 and no extra data
+ * (https://developers.circle.com/cctp/concepts/forwarding-service). With this hook Circle signs the attestation and
+ * submits the mint on the destination chain, so the user needs no gas there.
+ */
+export const FORWARDING_HOOK_DATA = '0x636374702d666f72776172640000000000000000000000000000000000000000' as Hex
 
 export const MESSAGE_TRANSMITTER_V2_ABI = parseAbi([
   'function receiveMessage(bytes message, bytes attestation) returns (bool success)',
@@ -171,6 +179,11 @@ export interface ExpectedBurn {
   /** The depositor: the wallet that sent the burn. */
   depositor: Address
   minFinalityThreshold?: number
+  /**
+   * The hook data the burn must carry: '0x' for a plain transfer, FORWARDING_HOOK_DATA for the Forwarding Service.
+   * When given, the message must carry exactly this, and nobody may be restricted as the only allowed minter.
+   */
+  hookData?: Hex
 }
 
 /**
@@ -194,6 +207,10 @@ export function assertBurnMessage(message: Hex, expected: ExpectedBurn): Decoded
   if (decoded.body.messageSender.toLowerCase() !== addressToBytes32(expected.depositor).toLowerCase()) fail('sender')
   if (decoded.body.amount !== expected.amount) fail('amount')
   if (expected.minFinalityThreshold !== undefined && decoded.minFinalityThreshold !== expected.minFinalityThreshold) fail('finality setting')
+  if (expected.hookData !== undefined) {
+    if (decoded.body.hookData.toLowerCase() !== expected.hookData.toLowerCase()) fail('hook data')
+    if (BigInt(decoded.destinationCaller) !== 0n) fail('destination caller')
+  }
   return decoded
 }
 

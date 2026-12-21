@@ -21,7 +21,7 @@ Built with [Arc Studio](https://studio.arc.io)
 - One-tap copy of your wallet address
 - Swap USDC, EURC, cirBTC and WETH directly on Uniswap V3 on Arc Mainnet: live onchain quotes, pool fee tier, price impact, minimum received, exact-amount approvals and a simulation before every swap (no API key; see `docs/UNISWAP.md`)
 - Send routes payments through your TopPay contract when it is configured: your wallet signs one call, the contract forwards 100% to the recipient and logs a receipt, with an optional public memo. Activity shows the real recipient and memo
-- Bridge: native USDC between Arc and 10 other networks with Circle CCTP V2 (approve exactly, burn, Circle attestation, mint), with saved Bridge History (collapsible, with per-transfer details) and Track an Existing Transfer you can resume after a refresh. See `docs/CCTP-BRIDGE.md`
+- Bridge: native USDC between Arc and 10 other networks with Circle CCTP V2 (approve exactly, burn, Circle attestation, then you mint, or choose "Circle mints it" so Circle's Forwarding Service mints for a small fee and you need no gas on the destination), with saved Bridge History (collapsible, with per-transfer details) and Track an Existing Transfer you can resume after a refresh. See `docs/CCTP-BRIDGE.md`
 - Gateway: one unified USDC balance with Circle Gateway. Deposit USDC from Arc or 9 other networks, see the balance Circle credits, and transfer it to any of those networks (you mint, or Circle's Forwarding Service does) with saved Gateway History. No API key is needed. See `docs/GATEWAY.md`
 - Compact Arc Mainnet and RPC status on the dashboard; a Settings sheet holds RPC endpoints and the optional receipt contract status
 

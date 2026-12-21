@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, ArrowDownUp, CheckCircle2, ChevronDown, Clock, Fuel, History, Loader2, Search, ShieldCheck, Zap } from 'lucide-react'
+import { AlertTriangle, ArrowDownUp, CheckCircle2, ChevronDown, Clock, Fuel, History, Loader2, Search, ShieldCheck, UserCheck, Workflow, Zap } from 'lucide-react'
 import { TokenUSDC } from '@web3icons/react'
 import { NetworkMark, NetworkPicker } from '@/components/bridge/NetworkPicker'
 import { CollapsibleSection } from '@/components/bridge/Collapsible'
@@ -170,9 +170,44 @@ export function BridgePage({ bridge }: { bridge: CctpBridge }) {
           </div>
         </div>
 
+        {/* Who completes the transfer on the destination */}
+        <div className="mt-4" role="radiogroup" aria-label="Who completes the transfer">
+          <span className="label">Completion</span>
+          <div className="mt-1.5 grid grid-cols-2 gap-2">
+            {([false, true] as const).map((option) => {
+              const disabled = option && !destination.forwardingDestination
+              const selected = bridge.forward === option
+              return (
+                <button
+                  key={String(option)}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={disabled || busy}
+                  onClick={() => bridge.setForward(option)}
+                  className="inner min-h-[64px] p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                  style={selected ? { outline: '2px solid var(--accent)' } : undefined}
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-semibold">
+                    {option ? <Workflow className="size-4" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" /> : <UserCheck className="size-4" style={{ color: 'var(--accent-hover)' }} aria-hidden="true" />}
+                    {option ? 'Circle mints it' : 'I mint it'}
+                  </span>
+                  <span className="mt-0.5 block text-[11px]" style={{ color: 'var(--muted)' }}>
+                    {option
+                      ? disabled
+                        ? `Not offered to ${destination.name}`
+                        : `No ${destination.nativeCurrency.symbol} needed on ${destination.name}${selected && quote?.forwardFee != null ? ` · ${formatUsdc(quote.forwardFee)} USDC fee` : ' · small forwarding fee'}`
+                      : `You sign the mint on ${destination.name} · no extra fee`}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         <TransferDetails bridge={bridge} />
 
-        {destinationGas !== undefined && destinationGas === 0n && (
+        {!bridge.forward && destinationGas !== undefined && destinationGas === 0n && (
           <p className="mt-3 flex items-start gap-2 rounded-xl p-3 text-xs" style={{ background: 'color-mix(in srgb, var(--warning) 12%, transparent)', color: 'var(--warning)' }}>
             <Fuel className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             You have no {destination.nativeCurrency.symbol} on {destination.name} to pay for the final mint

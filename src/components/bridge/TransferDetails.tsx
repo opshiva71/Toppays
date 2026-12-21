@@ -77,19 +77,28 @@ export function TransferDetails({ bridge }: { bridge: CctpBridge }) {
             <Row label="Circle Protocol Fee" hint={fee.hint}>
               {fee.text === 'Free' ? <span style={{ color: 'var(--success)' }}>Free</span> : fee.text}
             </Row>
+            {quote?.forwardFee != null && (
+              <Row label="Circle Forwarding Fee" hint={`Circle’s quote (gas-based, so it moves with ${destination.name} gas prices). Circle mints for you, so you need no ${destination.nativeCurrency.symbol} there. Taken from the amount minted.`}>
+                {formatUsdc(quote.forwardFee)} USDC
+              </Row>
+            )}
             <Row label="You Receive (Estimate)" hint="Final amount comes from the destination mint.">
               {quote ? `${formatUsdc(quote.estimatedReceive)} USDC` : waiting ? 'Checking…' : '—'}
             </Row>
             <Row label="Network Fee on Source (Estimate)" hint={`Paid in ${source.nativeCurrency.symbol} on ${source.name}.${bridge.sourceFee?.approximate ? ' Includes a typical gas figure until the approval exists.' : ''}`}>
               {sourceFee}
             </Row>
-            <Row label="Fee to Receive on Destination (Estimate)" hint={`Paid in ${destination.nativeCurrency.symbol} on ${destination.name}.`}>
-              {mintFee}
+            <Row
+              label="Fee to Receive on Destination (Estimate)"
+              hint={bridge.forward ? `Circle submits the mint on ${destination.name} for you and takes the forwarding fee above instead.` : `Paid in ${destination.nativeCurrency.symbol} on ${destination.name}.`}
+            >
+              {bridge.forward ? <span style={{ color: 'var(--success)' }}>None</span> : mintFee}
             </Row>
-            <Row label="Estimated Completion" hint="Circle’s published average. Actual time varies.">
+            <Row label="Estimated Completion" hint={bridge.forward ? 'Circle’s published attestation time, then Circle submits the mint. Actual time varies.' : 'Circle’s published average. Actual time varies.'}>
               {time}
+              {bridge.forward && <span className="block text-[11px] font-normal" style={MUTED}>+ Circle’s mint</span>}
             </Row>
-            <Row label="Route" hint={`CCTP V2 · finality threshold ${threshold} (${speed === 'fast' ? 'Fast' : 'Standard'} Transfer)`}>
+            <Row label="Route" hint={`CCTP V2 · finality threshold ${threshold} (${speed === 'fast' ? 'Fast' : 'Standard'} Transfer)${bridge.forward ? ' · Circle Forwarding Service' : ''}`}>
               {source.name} → {destination.name}
               <span className="block text-[11px] font-normal" style={MUTED}>
                 domain {source.domain} → {destination.domain}
